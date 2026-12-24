@@ -1,0 +1,39 @@
+{
+  "name": "@nbonamy/3d-engine-snow",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Snow sports physics, riders, follow camera and terrain rendering for @nbonamy/3d",
+  "repository": "github:nbonamy/3d-engine-snow",
+  "type": "module",
+  "files": ["src", "vite.js", "API.md"],
+  "exports": {
+    "./audio.js": "./src/audio.js",
+    "./powder.js": "./src/powder.js",
+    "./math.js": "./src/math.js",
+    "./run.js": "./src/run.js",
+    "./rails.js": "./src/rails.js",
+    "./spray.js": "./src/spray.js",
+    "./rider.js": "./src/rider.js",
+    "./equipment.js": "./src/equipment.js",
+    "./rig.js": "./src/rig.js",
+    "./skeleton.js": "./src/skeleton.js",
+    "./skier.js": "./src/skier.js",
+    "./snowboard.js": "./src/snowboard.js",
+    "./grooming.js": "./src/grooming.js",
+    "./camera.js": "./src/camera.js",
+    "./weather.js": "./src/weather.js",
+    "./terrain.js": "./src/terrain.js",
+    "./vite.js": "./vite.js"
+  },
+  "scripts": {
+    "test": "node --test tests/*.test.js"
+  },
+  "peerDependencies": {
+    "@nbonamy/3d": "^0.1.0",
+    "three": "0.187.0"
+  },
+  "devDependencies": {
+    "@nbonamy/3d": "git+https://github.com/nbonamy/3d.git#9261aec44d8194b4f29482dd68aae277bccafb4b",
+    "three": "0.187.0"
+  }
+}

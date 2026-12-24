@@ -1,0 +1,165 @@
+# Snow engine API
+
+Import the ESM entry points by their explicit `.js` paths. All runtime entry
+points can be imported in Node. Browser resources are created on demand.
+
+```js
+import { createRun, move, dodge, dt } from '@nbonamy/3d-engine-snow/run.js'
+import { sound } from '@nbonamy/3d-engine-snow/audio.js'
+import { followCamera } from '@nbonamy/3d-engine-snow/camera.js'
+```
+
+## Run one simulation tick
+
+`createRun(mode, course, ride = 'board')` returns a new mutable rider for an
+already resolved course. Use `'board'`, `'skis'` or `'sled'`. The game selects
+the course and mode, validates allowed combinations and schedules ticks at
+`dt = 1 / 120` seconds. Positions and speeds use metres and seconds. Positive
+`x` points right, `s` increases downhill on a course and `y` is elevation.
+
+```js
+function tick(r, input) {
+  if (r.finished) return
+  const { x, s, course } = r
+  move(r, input)
+  if (course.network) {
+    r.travelled += Math.hypot(r.x - x, r.s - s)
+    course.follow(r)
+  }
+  // Apply any route switch here, using the previous and current positions.
+  r.time += dt
+  dodge(r)
+  r.peak = Math.max(r.peak, r.speed)
+  r.finished = r.s === r.course.finish
+  // Check gates, splits and final scores in the game.
+}
+```
+
+`move` integrates one motion tick. Inputs are signed `turn`, `spin` and `flip`
+in `[-1, 1]`, plus `brake`, `tuck`, `drift`, `grab`, `jump` and `switchStance`.
+Use a single tick for a jump or switch press. Handle lifts, travel, recovery
+and any game-specific stops before motion. Keep ticking `coast(r)` after
+finishing until both `r.air` and `r.speed` reach zero. The clock stays frozen.
+
+| Entry point | Public exports |
+| --- | --- |
+| `math.js` | `dt`, `clamp`, `mix`, `approach`, `zone`, also exported from `run.js` |
+| `run.js` | `createRun`, `move`, `coast`, `dodge`, `reward`, `breakChain`, `stumble` |
+| `run.js` stance and flight | `canPop`, `canTrick`, `coasting`, `ridingYaw`, `ridingPitch`, `hasRotation`, `alignment`, `releasePose`, `airLabel` |
+| `run.js` trick values | `trickName`, `trickScore`, `multiplier`, `landingPoints`, `perfectBonus` |
+| `powder.js` | `snowSurface(r)` returns bank, steering, drag and plough resistance |
+| `rails.js` | `railX`, `railTop`, `railAt`, `railContact`, `slideYaw`, `railName`, `railPoints`, `grind` |
+
+`reward(r, name, gain)` queues a boost. The game decides gate credit, penalties,
+progress and ranking. The engine resolves stance, trick values and landings.
+Clean empty jumps up to and including one second preserve a freestyle combo.
+
+## Supply terrain
+
+- A course supplies numeric `launch`, `limit`, `finish` and `drag` (or
+  `drag(elevation)`), functions `height(x, s)`, `depth(x, s)`, `icy(x, s)`,
+  `centre(s)`, `width(s, side?)`, and sorted `jumps` and `hazards` arrays.
+  Use empty arrays for absent features. Width without a side is the groomed
+  half-width. A side of −1 or 1 gives the travel limit on that side.
+- A surveyed route adds `world(x, s)` returning `{ e, n, bearing, axis, scale? }`,
+  `ground(e, n)`, `yaw(s)` and optionally `project(e, n, previousS, previousX)`.
+  Compass bearings are radians. East is world +X and north is −Z.
+- Open mountains set `network`, use east and north directly for `x` and `s`,
+  and return `Infinity` for width and finish. `createRun` initializes `leg` and
+  `travelled` and calls `course.place(r)`. Full turns, southbound
+  travel and braking to rest are enabled. The adapter owns leg changes, distance
+  accumulation and `follow(r)`. Optional `canPop(r)`, `crossesLip(r, x, s)`
+  and `approachStation(r, input)` hooks supply local terrain behavior.
+- Optional `rails` are ordered by `s`. Provide `s`, `end`, `length`, `x`, `width`,
+  `kind` (box, rail, kink or rainbow), lateral `slope` and positive downhill
+  `grade`. The base elevation is `-rail.grade * s`. Rider rail indices start at
+  one, with zero for snow or air. `move` handles rail contact and grinding.
+
+In a source checkout, `tests/fixtures.js` provides small bounded, surveyed
+and open examples.
+
+## Render a frame
+
+Build each view once with a model builder from `@nbonamy/3d`. Reserve the track
+strips **before** the terrain, one per rider, and pass their count to `relief`.
+Keep the same grooming object for terrain, tracks and spray.
+
+| Entry point | Public exports |
+| --- | --- |
+| `grooming.js` | `grooming(course, weather)` returns the corduroy surface and coverage queries, or null in fresh snow or on ungroomed courses |
+| `terrain.js` | `relief(builder, course, tracks, piste)`, `terrainEnd(tracks, terrain)`, `alpineSky(sun, clear)` |
+| `spray.js` | `track(builder, index, piste)`, `stripVertices`, `stripIndices`, `plume()`, `powder(random, weather, night, density, piste)` |
+| `rider.js` | `rider(builder, ride, rival)` returns `animate` and `ghostParts` |
+| `skier.js`, `snowboard.js` | `skier`, `snowboarder` |
+| `equipment.js` | `ski`, `pole`, `snowmobile`, `sledSki`, `sledDrive`, `beltLength`, `beltPose` |
+| `rig.js` | `v`, `pose`, `segment`, `hinge`, `edgeMotion`, `fitLegs`, `rigidJoints`, `upperArm`, `forearm`, `legSegment` |
+| `skeleton.js` | `riderSkeleton`, `bindSuit`, `replaySuit` |
+| `camera.js` | `followCamera({ course, ride, multiplayer, gradeFactor, clearValley })` |
+| `weather.js` | `snowRendering({ ride, texturedTracks })`, `applyWeather(world, options)` |
+
+For rolling grids, supply `terrain.map` as `[centreE, centreN, size, focus = 1]`,
+`terrain.treeline` and
+`terrain.sample(e, n, true)` for the cover mask. The function returned by
+`relief` takes the finished model and returns an update function for east and
+north. Provide `terrain.sight` for a longer view, `textureAxis` for a custom
+texture projection, `floor` for roads and water, and `crests` or `ridges` for
+extra relief. Games provide their own textures, signs, sky and scenery.
+
+Survey grooming uses `terrain.stations` and `course.settings`. Use
+`settings.groomedRuns` for a list of `[start, end]` intervals in metres, or
+`settings.unmarked` for a single gap. Each interval includes its start and
+excludes its end. Open grooming uses `network.locate(e, n)` for offset,
+distance and edge width.
+
+Spread `snowRendering({ ride })` into `world.rendering`. Set `texturedTracks`
+to false for a smaller sampler budget. After configuring the scene lighting,
+call `applyWeather(world, { weather, night, masts, tint, multiplayer })` once
+before loading the world. Weather is `sunny`, `snow` or `fog`. The optional
+daylight tint leaves the night palette intact. Reserve extra sprite capacity
+for crowds after weather is applied.
+
+```js
+const follow = followCamera({ course, ride, multiplayer })
+function draw(scene, r, t, delta, brake, other, viewKey = false) {
+  const pose = follow.begin(scene, r, viewKey)
+  const spread = player.animate(scene, pose, t)
+  trace(scene, r, spread)
+  spray(scene, r, t, delta, brake, spread)
+  const tiles = follow.update(scene, r, pose, t, delta, other, windowCourse)
+  // Apply any game-specific camera overrides here.
+  scene.camera.updateProjectionMatrix()
+  if (night && scene.uniforms.fixtureDirection) {
+    if (masts) masts.follow(scene.uniforms, r.s)
+    follow.aimLamp(scene.uniforms, r, pose)
+  }
+  return tiles
+}
+```
+
+Here `player`, `trace` and `spray` come from `rider`, `track` and `powder`.
+Pass a stable optional key to `begin(scene, r, viewKey = false)` while a game
+uses an alternate view. Changing that key resets camera smoothing, as do
+restarts, a new leg or decreasing progress. The adapter owns the view state.
+Use `follow.project(other)` for rivals and ghosts. Pass the original run to
+tracks and spray. The optional `windowCourse(s, x, eyeE, eyeN, t, course)`
+callback streams scenery and can return visible tiles. `gradeFactor` defaults
+to 0.91. Set `clearValley` to leave more sky above a sunny open descent.
+
+## Audio and builds
+
+`audio.js` exports `sound()`. Call `wake()` from a user gesture, then
+`update(r, brake, gate)` during play. Use `silence()` when pausing, `mute()`
+to toggle output and `serve()` for the service chime.
+
+`vite.js` is an optional Node-only entry point. Register the plugin in the
+game's Vite configuration to deduplicate both peers.
+
+```js
+import { snowEngine } from '@nbonamy/3d-engine-snow/vite.js'
+
+export default { plugins: [snowEngine()] }
+```
+
+Production builds include a `snow-engine` HTML meta tag with the first 16 hex
+digits of a SHA-256 digest of sorted runtime filenames and contents. Linked
+and packaged installs with identical runtime sources produce the same ID.
