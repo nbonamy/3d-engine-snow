@@ -241,13 +241,13 @@ export function alpineSky(sun, clear = false) {
 vec3 atmosphere(vec3 d){
   vec3 ray=normalize(vec3(${sun.map((v) => v.toFixed(5)).join(',')}));
   float high=smoothstep(-.05,${clear ? '.46' : '.55'},d.y);
-  vec3 c=mix(${clear ? 'vec3(.39,.59,.9),vec3(.018,.13,.42)' : 'vec3(.64,.77,.94),vec3(.09,.29,.62)'},sqrt(high));
+  vec3 c=mix(${clear ? 'vec3(.36,.51,.75),vec3(.024,.098,.252)' : 'vec3(.64,.77,.94),vec3(.09,.29,.62)'},sqrt(high));
   float a=length(ray-d);
   vec2 p=d.xz/max(.075,d.y+.03);
-  p*=vec2(1.6,4.);
+  p*=${clear ? 'vec2(1.52,3.35)' : 'vec2(1.6,4.)'};
   float clouds=.56*noise(p)+.28*noise(p*2.7)+.16*noise(p*6.6);
   float veil=smoothstep(${clear ? '.55' : '.43'},.88,clouds)*smoothstep(.0,.13,d.y);
-  c=mix(c,vec3(1.,.945,.94),veil*.64);
+  c=mix(c,vec3(1.,.945,.94),veil*${clear ? '.42' : '.64'});
   return c+vec3(1.,.78,.53)*(.58*exp(-a*3.2)+2.4*exp(-a*21.)+11.*(1.-smoothstep(.011,.013,a)));
 }`
 }

@@ -1,3 +1,5 @@
+import { clamp } from './math.js'
+
 // Fresh objects per world so callers can add their own materials and textures.
 export function snowRendering({ ride = 'board', texturedTracks = true } = {}) {
   return {
@@ -24,6 +26,7 @@ export function applyWeather(
   world,
   { weather = 'sunny', night = false, masts, tint: daylightTint, multiplayer = false } = {},
 ) {
+  if (weather !== 'snow') configurePiste(world, weather === 'sunny' && !night)
   if (night) {
     Object.assign(world.lighting, {
       sunlight: [0.18, 0.25, 0.54],
@@ -75,4 +78,143 @@ export function applyWeather(
     }`
   }
   if (multiplayer) world.rendering.sprites.capacity += 560
+}
+
+// The renderer calls shadeSurface before its material and lighting passes.
+// Preserve the game's shader and its uniforms, including any landscape override.
+const defaultSurface = `
+bool shadeSurface(float id, vec3 p, vec3 n, vec3 v, vec3 tint, vec2 uv, out vec3 rgb) {
+  return false;
+}`
+
+// Use the light falling on a horizontal patch of snow. Preserve the course's
+// sun direction (also used in baked mountain shadows) and low winter light.
+function pisteDaylight({ lighting, rendering }) {
+  const { sun, sunlight, skyTint } = lighting ?? {}
+  if (!sun || !sunlight || !skyTint) return ''
+  const height = sun.isVector3 ? sun.y / sun.length() : sun[1] / Math.hypot(...sun)
+  const [red, green, blue] = sunlight
+  const strength = clamp((height * green - 0.4) / 0.45)
+  if (!strength) return ''
+
+  // Keep the sun slightly warm. Reduce sky fill on the snow, while letting
+  // reflected light reach the underside of equipment and shaded clothing.
+  lighting.sunlight = [
+    red * (1 - 0.16 * strength),
+    green * (1 - 0.02 * strength),
+    blue * (1 + 0.12 * strength),
+  ]
+  lighting.skyTint = skyTint.map(v => v * (1 - 0.19 * strength))
+  lighting.exposure = (lighting.exposure ?? 1) * (1 + 0.04 * strength)
+  // Custom landscapes may match a specific hemisphere falloff at their edges.
+  if (!rendering.materials.shader && rendering.hemisphere != null)
+    rendering.hemisphere *= 1 - 0.31 * strength
+
+  const cloth = rendering.materials.surfaces.some(s => s.id === 26 && s.texture === 'nylon') ? `
+  // Limit bloom from bright nylon channels without muting shaded clothing.
+  if (kind==26.) {
+    float sunward=max(0.,dot(n,sun));
+    diffuse/=1.+float(${1.1 * strength})*sunward*max(vec3(0.),diffuse-.6);
+  }` : ''
+
+  // Basic lights even sun-facing slopes with skyTint. Precompute the missing
+  // warm component here, then fade it before the distant landscape begins.
+  const gain = lighting.sunlight.map((v, i) => (0.52 * strength * v / (0.18 + lighting.skyTint[i])).toFixed(5))
+  return `
+  #ifdef SURFACE_HDR${cloth}
+  #else
+  float nearby=1.-smoothstep(70.,215.,distance(cameraPosition,P));
+  diffuse*=1.+vec3(${gain.join(',')})*nearby*max(0.,dot(n,sun));
+  #endif`
+}
+
+function configurePiste(world, clear) {
+  const materials = world.rendering?.materials
+  const groom = materials?.surfaces?.find((s) => s.id === 21 && s.texture === 'corduroy')
+  if (!groom || materials.types?.snow == null) return
+
+  const daylight = clear ? pisteDaylight(world) : ''
+
+  // The snow preset already binds this image. Reuse its sampler for the track
+  // so ice, signs and landscape still fit in 16 units. A custom shader can
+  // refer to surfaceMap slots by number, so leave its binding order intact.
+  const shader = materials.shader
+  const track = materials.surfaces.find((s) => s.id === 25 && s.texture === 'snow' && s.projection === 'xz')
+  let trackDetail = ''
+  if (track && !shader) {
+    const { tileSize = 1, relief = 0 } = track
+    delete track.texture
+    trackDetail = `
+  if (kind==25.) {
+    vec3 texel=texture(snowMap,P.xz/float(${tileSize})).rgb;
+    diffuse*=texel;
+    n=bump(n,float(${relief})*dot(texel,vec3(.2126,.7152,.0722)));
+  }`
+  }
+
+  // Wrap the pinned renderer's finishMaterial call in both HDR and basic.
+  // Change only the material inputs to its normal shadow, lamp and light passes.
+  materials.shader = {
+    ...shader,
+    fragment: `${shader?.fragment ?? defaultSurface}
+#ifdef SNOW_MAP
+void groomSnow(inout vec3 n, inout vec3 diffuse, inout float rough) {
+  // A tile spans 256 ribs. Fade the detail below pixel size. Keep bump
+  // derivatives outside per-pixel branches, even at the edge of the fade.
+  vec3 base=normalize(N)*(gl_FrontFacing?1.:-1.);
+  vec3 packedSnow=mat.rgb*vec3(.676,.72,.79);
+  float ribs=smoothstep(.46,1.28,256.*fwidth(coord.x));
+  float detail=1.-smoothstep(.043,.16,length(fwidth(P.xz)));
+
+  // Keep old turns in world metres. The groomer's UVs can change abruptly
+  // at a junction where the nearest centreline switches to another piste.
+  mat2 paths=mat2(.959,.284,-.284,.959);
+  vec2 p=paths*P.xz;
+  vec2 bend=sin(p.yx*vec2(.24,.31)+sin(p*vec2(.38,.28)))*.32;
+  vec2 lane=p+4.9*bend;
+  vec2 downhill=paths*base.xz/max(.13,length(base.xz));
+  vec2 traffic=smoothstep(vec2(.31),vec2(.91),abs(downhill.yx));
+
+  // Broken ridges leave clumps of displaced snow in the busier patches.
+  float powder=texture(snowMap,p*.053).g-.72;
+  float chips=texture(snowMap,p*.17).g-.72;
+  float churn=noise(lane*2.5)-.5;
+  float patches=noise(lane*.48)+churn*.31+powder*.66;
+  float wear=smoothstep(.23,.71,patches);
+  float clumps=smoothstep(.04,.43,powder+chips*.38+.29*churn);
+
+  // Weight two families of paired ski cuts by the fall line, then add a
+  // wider board carve. Each cut pushes up a lip that catches the side light.
+  vec2 line=lane+powder*.058+chips*.026;
+  vec2 spacing=vec2(2.85,3.27);
+  vec2 pair=abs(fract(line/spacing)-.5)*spacing;
+  vec2 d=abs(pair-.18-.071*bend.yx);
+  vec2 edge=(.08+.92*traffic)*smoothstep(-.04,.71,patches);
+  float cut=dot(edge,1.-smoothstep(.015,.074,d));
+  float lip=dot(edge,1.-smoothstep(.01,.093,abs(d-.109)))*(.73+chips);
+  float carve=dot(p,vec2(.74,-.67))+5.3*bend.y+chips*.063;
+  float board=abs(fract(carve/4.18)-.5)*4.18;
+  float across=abs(dot(downhill,vec2(.67,.74)));
+  float slash=smoothstep(.04,.72,.56-bend.x+chips)*(.26+.68*across);
+  cut=max(cut,slash*(1.-smoothstep(.012,.115,board)));
+  lip=max(lip,slash*(1.-smoothstep(.0,.125,abs(board-.164)))*(.67+powder));
+
+  float worn=detail*max(.96*wear,max(cut,.81*lip));
+  float flatten=mix(ribs,1.,min(1.,worn));
+  float h=(1.1*powder+.38*chips+churn+1.5*clumps)*wear+1.31*lip-.75*cut;
+  n=normalize(mix(n,base,flatten));
+  n=normalize(mix(n,bump(n,h*float(${groom.relief ?? 0})),detail));
+  diffuse=mix(diffuse,packedSnow,flatten);
+  float loose=wear*(.33*powder+.12*chips+.14*churn+.11*clumps);
+  diffuse*=1.+detail*(loose+.145*lip-vec3(.275,.208,.135)*cut);
+  rough+=detail*(.08*wear-.15*cut);
+}
+void pisteFinish(vec2 uv, float kind, inout vec3 n, inout vec3 diffuse, inout vec3 f0,
+                 inout float rough, inout float reflection, inout bool coated, inout vec3 emitted) {
+  finishMaterial(uv,kind,n,diffuse,f0,rough,reflection,coated,emitted);${trackDetail}
+  if (kind==21.) groomSnow(n,diffuse,rough);${daylight}
+}
+#define finishMaterial pisteFinish
+#endif`,
+  }
 }

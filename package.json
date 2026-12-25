@@ -26,7 +26,8 @@
     "./vite.js": "./vite.js"
   },
   "scripts": {
-    "test": "node --test tests/*.test.js"
+    "test": "node --test tests/*.test.js",
+    "test:render": "node tests/surface.browser.js"
   },
   "peerDependencies": {
     "@nbonamy/3d": "^0.1.0",
@@ -34,6 +35,7 @@
   },
   "devDependencies": {
     "@nbonamy/3d": "git+https://github.com/nbonamy/3d.git#9261aec44d8194b4f29482dd68aae277bccafb4b",
+    "playwright": "1.66.0",
     "three": "0.187.0"
   }
 }

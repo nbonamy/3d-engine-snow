@@ -112,11 +112,26 @@ excludes its end. Open grooming uses `network.locate(e, n)` for offset,
 distance and edge width.
 
 Spread `snowRendering({ ride })` into `world.rendering`. Set `texturedTracks`
-to false for a smaller sampler budget. After configuring the scene lighting,
+to false to use the track mesh alone. For a groomed run, add the returned
+`piste.surface` to `world.rendering.materials.surfaces` and supply the
+`corduroy` and `snow` textures. After configuring materials and lighting,
 call `applyWeather(world, { weather, night, masts, tint, multiplayer })` once
 before loading the world. Weather is `sunny`, `snow` or `fog`. The optional
 daylight tint leaves the night palette intact. Reserve extra sprite capacity
 for crowds after weather is applied.
+
+On groomed runs, `applyWeather` adds old ski cuts, wider board turns and
+patches of loose snow to the ridges. They stay fixed in world space and
+share the powder texture with the terrain. The marks are visual only.
+`piste.contains` still determines where live tracks and spray change, and
+fresh snowfall covers the grooming. Set any custom landscape shader before
+`applyWeather` so both finishes run together.
+
+For bright, sunny pistes, set `lighting.sun`, `sunlight` and `skyTint` before
+calling `applyWeather`. It balances sunlight and sky fill, limits glare on
+nylon in HDR and gives nearby snow a warmer sunlit side in basic mode. The
+sun direction and shadow settings stay as configured. This uses the existing
+material pass with no extra lights or textures.
 
 ```js
 const follow = followCamera({ course, ride, multiplayer })
