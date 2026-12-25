@@ -4,10 +4,46 @@ import { Matrix4 } from 'three'
 import { createModelBuilder } from '@nbonamy/3d'
 import { practice as start } from './fixtures.js'
 import { rider } from '@nbonamy/3d-engine-snow/rider.js'
+import { followCamera } from '@nbonamy/3d-engine-snow/camera.js'
 
 const flat = { height: () => 0 }
 
 for (const ride of ['board', 'skis', 'sled']) {
+  test(ride + ' first person keeps equipment, track spacing and contact shadow without the suit', () => {
+    let suit
+    const rig = rider({ ...createModelBuilder(64), skinned: mesh => { suit = mesh } }, ride)
+    const transforms = new Map()
+    const shadow = new Matrix4()
+    const scene = {
+      model: { updateTransform: (key, matrix) => transforms.set(key, matrix.clone()) },
+      uniforms: { groundTransform: { value: shadow } },
+      reset() {},
+    }
+    const visible = () => [...transforms.values()].filter(m => m.elements[13] > -100)
+    const r = start('freeride', ride)
+    r.snow = 1
+    const follow = followCamera({ course: r.course, ride })
+    const draw = mode => rig.animate(scene, follow.begin(scene, r, false, mode), 0)
+    const spread = draw('follow')
+    const full = visible()
+    const ground = shadow.clone()
+    const pelvis = suit?.skeleton.getBoneByName('pelvis')
+    assert.equal(draw('first-person'), spread)
+    assert.deepEqual(shadow, ground)
+    assert.ok(visible().length > 0 && visible().length < full.length)
+    if (pelvis) assert.ok(pelvis.position.y < -100)
+    const copies = rig.ghostParts(r)
+    assert.ok(copies.some(p => p.matrix?.elements[13] > -100))
+    r.flip = 0.5
+    draw('first-person')
+    assert.equal(visible().length, 0)
+    r.flip = 0
+    draw('wide')
+    assert.deepEqual(visible(), full)
+    if (pelvis) assert.ok(pelvis.position.y > 0)
+    assert.ok(!('firstPerson' in r))
+  })
+
   test(ride + ' copies articulate without changing the player, live model or contact shadow', () => {
     const b = createModelBuilder(64)
     const rig = rider(b, ride)

@@ -2,8 +2,8 @@
 
 Shared skiing, snowboarding and snowmobile simulation for [Alpenglow](https://github.com/nbonamy/3d-snow)
 and Serre Che. Both games use the same [riding controls](API.md#read-riding-controls),
-handling, rider rigs, audio, follow camera, tracks, weather and snow surfaces on
-top of [3D](https://github.com/nbonamy/3d).
+handling, rider rigs, audio, [Follow, Wide and First person cameras](API.md#riding-cameras),
+tracks, weather and snow surfaces on top of [3D](https://github.com/nbonamy/3d).
 Games supply the terrain data, assets, rules and interface.
 
 ## Develop the engine

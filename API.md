@@ -6,7 +6,7 @@ points can be imported in Node. Browser resources are created on demand.
 ```js
 import { createRun, move, dodge, dt } from '@nbonamy/3d-engine-snow/run.js'
 import { sound } from '@nbonamy/3d-engine-snow/audio.js'
-import { followCamera } from '@nbonamy/3d-engine-snow/camera.js'
+import { cameraModes, followCamera, nextCameraMode } from '@nbonamy/3d-engine-snow/camera.js'
 ```
 
 ## Run one simulation tick
@@ -135,7 +135,7 @@ Keep the same grooming object for terrain, tracks and spray.
 | `equipment.js` | `ski`, `pole`, `snowmobile`, `sledSki`, `sledDrive`, `beltLength`, `beltPose` |
 | `rig.js` | `v`, `pose`, `segment`, `hinge`, `edgeMotion`, `fitLegs`, `rigidJoints`, `upperArm`, `forearm`, `legSegment` |
 | `skeleton.js` | `riderSkeleton`, `bindSuit`, `replaySuit` |
-| `camera.js` | `followCamera({ course, ride, multiplayer, gradeFactor, clearValley })` |
+| `camera.js` | `followCamera({ course, ride, multiplayer, gradeFactor, clearValley })`, `cameraModes`, `nextCameraMode(mode)` |
 | `weather.js` | `snowRendering({ ride, texturedTracks })`, `applyWeather(world, options)` |
 
 For rolling grids, supply `terrain.map` as `[centreE, centreN, size, focus = 1]`,
@@ -176,8 +176,13 @@ material pass with no extra lights or textures.
 
 ```js
 const follow = followCamera({ course, ride, multiplayer })
+let mode = cameraModes[0]
+function cycleCamera() {
+  mode = nextCameraMode(mode)
+}
+
 function draw(scene, r, t, delta, brake, other, viewKey = false) {
-  const pose = follow.begin(scene, r, viewKey)
+  const pose = follow.begin(scene, r, viewKey, mode)
   const spread = player.animate(scene, pose, t)
   trace(scene, r, spread)
   spray(scene, r, t, delta, brake, spread)
@@ -193,13 +198,29 @@ function draw(scene, r, t, delta, brake, other, viewKey = false) {
 ```
 
 Here `player`, `trace` and `spray` come from `rider`, `track` and `powder`.
-Pass a stable optional key to `begin(scene, r, viewKey = false)` while a game
-uses an alternate view. Changing that key resets camera smoothing, as do
-restarts, a new leg or decreasing progress. The adapter owns the view state.
-Use `follow.project(other)` for rivals and ghosts. Pass the original run to
-tracks and spray. The optional `windowCourse(s, x, eyeE, eyeN, t, course)`
+Pass the original run to tracks and spray. The optional
+`windowCourse(s, x, eyeE, eyeN, t, course)`
 callback streams scenery and can return visible tiles. `gradeFactor` defaults
 to 0.91. Set `clearValley` to leave more sky above a sunny open descent.
+
+### Riding cameras
+
+`cameraModes` lists the views in cycling order. The game owns the selector,
+shortcut and saved preference. Pass the selection to
+`follow.begin(scene, r, viewKey = false, mode = 'follow')` on each frame.
+
+- `follow` keeps the standard over-the-shoulder view. Missing and unknown
+  selections use this view.
+- `wide` pulls back and raises the camera slightly to show the line ahead.
+- `first-person` follows the direction of travel at eye level. The horizon
+  stays stable through tricks and the view drops as the rider tucks.
+
+Use the returned pose for both `player.animate` and `follow.update`. This
+keeps the local rider out of the first-person sightline. Project rivals and
+ghosts with `follow.project(other)` so they stay visible. For a separate photo
+or spectator view, pass `'follow'` temporarily to show the full rider and
+keep a stable `viewKey` for the duration of that view. Changing the mode or
+key resets camera smoothing, as do restarts, a new leg or decreasing progress.
 
 ## Audio and builds
 

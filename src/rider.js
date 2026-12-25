@@ -485,15 +485,15 @@ export function rider(b, ride = 'board', rival = false) {
   let replay
   const skin = live.skeleton && bindSuit(live.skeleton.rig, palette, { bib, coat, helmet, continuousLimb })
   if (skin) b.skinned(skin)
-  const part = (fn, patches = []) => {
+  const part = (fn, patches = [], worn = false) => {
     const key = fn && {}
     if (key) b.movable(key, () => fn(b, palette))
     const move = patches.length ? frost(b, key, patches) : key && ((put, matrix) => put(key, matrix))
     if (move) parts.push(move)
-    return { key, move }
+    return { key, move, worn }
   }
   // The skinned suit is one mesh. Its accumulating snow still uses local patches.
-  const wear = (fn, patches) => part(skin ? null : fn, patches)
+  const wear = (fn, patches) => part(skin ? null : fn, patches, true)
   const board = skis
       ? null
       : sled
@@ -534,9 +534,10 @@ export function rider(b, ride = 'board', rival = false) {
   const limbs = [-1, 1].map((side) => ({
     side,
     runner: forward ? part(skis ? ski : sledSki) : null,
-    pole: skis ? part(pole) : null,
+    pole: skis ? part(pole, [], true) : null,
     parts: [0, 1, 2, 3].map((i) =>
-      wear(
+      // Keep the snowmobile rider's gloves and forearms on the grips.
+      (sled && i === 3 ? part : wear)(
         () => limb(b, i < 2, i % 2 === 0, palette),
         [
           [
@@ -566,13 +567,22 @@ export function rider(b, ride = 'board', rival = false) {
       return
     }
     hidden = false
-    return position(
+    // Keep solving the stance for tracks, the contact shadow and the next
+    // chase frame. Hide loose poles and any equipment flipping through the eye.
+    const first = !rival && r.firstPerson
+    const flipping = first && abs(ridingPitch(r)) > 0.0001
+    const spread = position(
       r,
       t,
       live,
-      ({ move }, matrix) => move?.(scene.model.updateTransform, matrix, r.snow),
+      ({ move, worn }, matrix) => {
+        if (flipping || (first && worn)) move?.(scene.model.updateTransform, buried, 0)
+        else move?.(scene.model.updateTransform, matrix, r.snow)
+      },
       rival ? null : scene.uniforms.groundTransform.value,
     )
+    if (first) live.skeleton?.hide()
+    return spread
   }
   function ghostParts(r) {
     // Share geometry, never spring state, pole timing or the player's shadow.
