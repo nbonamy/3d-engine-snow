@@ -11,6 +11,7 @@
     "./powder.js": "./src/powder.js",
     "./math.js": "./src/math.js",
     "./run.js": "./src/run.js",
+    "./controls.js": "./src/controls.js",
     "./rails.js": "./src/rails.js",
     "./spray.js": "./src/spray.js",
     "./rider.js": "./src/rider.js",

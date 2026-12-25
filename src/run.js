@@ -162,10 +162,14 @@ function groundAhead(r, distance) {
   return rail ? railTop(r.course.rails[rail - 1], s) : r.course.height(x, s)
 }
 
+// The same approach window closes new tricks and lets a held forward key
+// cushion the landing. Project onto the current line, including rail tops.
+export const landingSoon = (r) => r.air > 0 && clearanceAhead(r, 0.32) <= 0
+
 export const canTrick = (r) =>
   r.air > 0 &&
   r.y - (r.course.rails?.length ? groundAhead(r, 0) : r.course.height(r.x, r.s)) >= 1.75 &&
-  clearanceAhead(r, 0.32) > 0
+  !landingSoon(r)
 
 // Project the current line onto the lip. Use time to the crest so that
 // a faster run-in gives the player the same opportunity to extend.

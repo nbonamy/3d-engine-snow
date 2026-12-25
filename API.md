@@ -44,8 +44,9 @@ finishing until both `r.air` and `r.speed` reach zero. The clock stays frozen.
 | Entry point | Public exports |
 | --- | --- |
 | `math.js` | `dt`, `clamp`, `mix`, `approach`, `zone`, also exported from `run.js` |
+| `controls.js` | `rideControls({ rider, active })` |
 | `run.js` | `createRun`, `move`, `coast`, `dodge`, `reward`, `breakChain`, `stumble` |
-| `run.js` stance and flight | `canPop`, `canTrick`, `coasting`, `ridingYaw`, `ridingPitch`, `hasRotation`, `alignment`, `releasePose`, `airLabel` |
+| `run.js` stance and flight | `canPop`, `canTrick`, `landingSoon`, `coasting`, `ridingYaw`, `ridingPitch`, `hasRotation`, `alignment`, `releasePose`, `airLabel` |
 | `run.js` trick values | `trickName`, `trickScore`, `multiplier`, `landingPoints`, `perfectBonus` |
 | `powder.js` | `snowSurface(r)` returns bank, steering, drag and plough resistance |
 | `rails.js` | `railX`, `railTop`, `railAt`, `railContact`, `slideYaw`, `railName`, `railPoints`, `grind` |
@@ -53,6 +54,46 @@ finishing until both `r.air` and `r.speed` reach zero. The clock stays frozen.
 `reward(r, name, gain)` queues a boost. The game decides gate credit, penalties,
 progress and ranking. The engine resolves stance, trick values and landings.
 Clean empty jumps up to and including one second preserve a freestyle combo.
+
+## Read riding controls
+
+Create one controller per local player. Pass functions so it follows the
+current rider through restarts. The game handles menus, shortcuts and focus.
+
+```js
+import { rideControls } from '@nbonamy/3d-engine-snow/controls.js'
+
+const controls = rideControls({ rider: () => r, active: () => state === 'riding' })
+controls.bindTouch({ canvas, jump, grab, spin, start }) // Omit this call for keyboard-only play
+
+function step() {
+  const input = controls.read()
+  tick(r, input)
+  controls.afterTick()
+}
+```
+
+Forward accepted keyboard events to `keyDown(event.code)` and
+`keyUp(event.code)`. If a key resumes play, pass `{ resume: true }` to
+`keyDown` so its release cannot launch a jump. Call `cancelSwitch()` on
+pointer presses and non-repeating key presses before handling shortcuts.
+Call `clear()` on pause, loss of focus or rider replacement.
+
+For touch, supply the canvas, three buttons and a `start` callback for taps on
+the inactive canvas. Read once per simulation tick, including each tick in
+a multiplayer batch. `afterTick()` consumes jump and stance taps.
+
+- Space or the touch jump button tucks through a landing. Up or W can start
+  a flip in the air. When `landingSoon(r)` predicts contact within 0.32 s,
+  a fresh forward hold cushions the landing and stays tucked on the snow.
+  An ongoing flip still needs to be released.
+- Shift drifts while turning, slides on a rail and grabs as soon as a
+  freestyle jump clears the trick threshold. Release the grab before
+  touchdown. Tapping Shift alone on snow switches stance.
+
+`status()` returns `tucking`, `ready` to pop, and the touch button states
+`spinHeld` and `grabHeld`. `braking()` reports the raw brake hold for the
+camera and audio, even while the rider is airborne.
 
 ## Supply terrain
 
