@@ -1,8 +1,14 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createModelBuilder } from '@nbonamy/3d'
-import { start } from './fixtures.js'
-import { powder, track } from '@nbonamy/3d-engine-snow/spray.js'
+import { Matrix4 } from 'three'
+import { surfacePlan } from '@nbonamy/3d/engine/render/mapped.js'
+import { mountain, start, survey } from './fixtures.js'
+import { followCamera } from '@nbonamy/3d-engine-snow/camera.js'
+import { rider } from '@nbonamy/3d-engine-snow/rider.js'
+import { skier } from '@nbonamy/3d-engine-snow/skier.js'
+import { powder, stripVertices, track } from '@nbonamy/3d-engine-snow/spray.js'
+import { applyWeather, snowRendering } from '@nbonamy/3d-engine-snow/weather.js'
 
 test('snow curls away from a loaded edge, disperses and clears on restart', () => {
   let seed = 127
@@ -77,4 +83,118 @@ test('two riders cut separate strips of snow without touching the terrain', () =
   assert.deepEqual(position.array.slice(0, left.length), left)
   assert.ok(position.getX(position.count - 1) > 0.55)
   assert.ok(position.getX(position.count / 2 - 1) < -0.55)
+})
+
+function carve(course, ride) {
+  const b = createModelBuilder(64)
+  const world = { rendering: snowRendering({ ride, texturedTracks: !course.network }), textures: { snow: 'snow' } }
+  applyWeather(world)
+  const trace = track(b)
+  const scene = { model: b.finish(), uniforms: surfacePlan(world.rendering).uniforms }
+  const r = { ...start('freeride', ride), course, x: 0, heading: 0, board: 0 }
+  if (course.network) r.heading = r.board = Math.PI
+  const { position, normal } = scene.model.geometry.attributes
+  const row = (back) => Array.from({ length: 14 }, (_, j) => {
+    const i = stripVertices - (back + 1) * 14 + j
+    const e = position.getX(i), n = -position.getZ(i)
+    const { axis } = course.world(r.x, r.s)
+    const angle = axis + r.heading
+    return {
+      across: e * Math.cos(angle) - n * Math.sin(angle),
+      height: position.getY(i) - course.ground(e, n),
+      tilt: normal.getX(i) * Math.cos(angle) + normal.getZ(i) * Math.sin(angle),
+    }
+  })
+  return {
+    row,
+    move(step, extra = {}) {
+      Object.assign(r, { s: course.network ? -step : step, travelled: step, time: step / 20 }, extra)
+      trace(scene, r)
+    },
+  }
+}
+
+test('one continuous board trench and two ski grooves sit below the local snow on either heading', () => {
+  for (const c of [survey(), mountain()]) {
+    for (const ride of ['board', 'skis']) {
+      const { move, row } = carve(c, ride)
+      for (let i = 1; i <= 70; i++) move(i, { lean: 0.9, pressure: 0.8, slip: 2 })
+      const points = row(1), previous = row(2)
+      for (let i = 1; i < points.length; i++) {
+        assert.ok(points[i].across > points[i - 1].across, 'folded cross section')
+        assert.ok(Math.abs(points[i].across - previous[i].across) < 0.001, 'wandering cut')
+      }
+      for (const [left, floor, right] of ride === 'board' ? [[3, 6, 10]] : [[2, 3, 5], [8, 10, 11]]) {
+        assert.ok(points[floor].height < -0.045, 'the floor must be below the mountain')
+        for (const i of [left, right]) assert.ok(points[i].height >= 0 && points[i].height < 0.04)
+        assert.ok(points[left].tilt > 0 && points[right].tilt < 0, 'walls must face into the groove')
+      }
+      if (ride === 'skis') assert.ok(points[6].height < 0 && points[7].height < 0)
+    }
+  }
+})
+
+test('powder opens on the outside of a turn and pinches back down between turns', () => {
+  for (const ride of ['board', 'skis']) {
+    const { move, row } = carve(mountain(), ride)
+    const width = p => ride === 'skis' ? p[5].across - p[2].across : p[10].across - p[3].across
+    for (let i = 1; i <= 4; i++) move(i)
+    const straight = row(1)
+    for (let i = 5; i <= 8; i++) move(i, { lean: 1, pressure: 1, slip: 5, board: Math.PI + 0.3 })
+    const turn = row(1)
+    assert.ok(width(turn) > 1.8 * width(straight))
+    assert.ok(turn[1].height > turn[12].height, 'outer bank should collect the thrown snow')
+    for (let i = 9; i <= 12; i++) move(i, { lean: 0, pressure: 0, slip: 0, board: Math.PI })
+    assert.ok(Math.abs(width(row(1)) - width(straight)) < 0.001)
+  }
+})
+
+test('a hard skid sweeps through the snow between the skis, then separates again', () => {
+  const { move, row } = carve(mountain(), 'skis')
+  for (let i = 1; i < 6; i++) move(i, { board: Math.PI - 0.85, lean: -1, slip: -9, pressure: 1 })
+  const skid = row(1)
+  assert.ok(Math.abs(skid[5].across - skid[8].across) < 0.001)
+  for (let j = 3; j <= 10; j++) assert.ok(skid[j].height < 0)
+  for (let i = 6; i < 11; i++) move(i, { board: Math.PI, lean: 0, slip: 0, pressure: 0 })
+  const straight = row(1)
+  assert.ok(straight[8].across - straight[5].across > 0.2)
+})
+
+test('tracks meet both staggered ski tails through turns, in switch and on a surveyed bend', () => {
+  for (const course of [survey(), mountain()]) {
+    const b = createModelBuilder(64)
+    const trace = track(b)
+    const rig = rider(b, 'skis')
+    const solve = skier()
+    const world = { rendering: snowRendering({ ride: 'skis' }), textures: { snow: 'snow' } }
+    applyWeather(world)
+    const uniforms = surfacePlan(world.rendering).uniforms
+    uniforms.groundTransform = { value: new Matrix4() }
+    const scene = { model: b.finish(), uniforms }
+    const { position } = scene.model.geometry.attributes
+    const follow = followCamera({ course, ride: 'skis' })
+    const r = { ...start('freeride', 'skis'), course, pressure: 1 }
+    for (let i = 1; i <= 30; i++) {
+      const side = i < 13 ? 1 : -1
+      const heading = course.network ? Math.PI + 0.3 : -0.2
+      const s = course.network ? -i : i
+      Object.assign(r, { heading, board: heading + 0.28 * side, turn: side, lean: side,
+        backwards: i > 20, s, y: course.height(r.x, s), time: i / 30, travelled: i })
+      const pose = follow.project(r)
+      const spread = rig.animate(scene, pose, r.time)
+      const { limbs } = solve(pose, r.time)
+      trace(scene, r, spread)
+      for (const { ski } of limbs) {
+        const m = ski.elements
+        const matches = [3, 10].some(j => {
+          const x = position.getX(stripVertices - 14 + j) - m[12]
+          const z = position.getZ(stripVertices - 14 + j) - m[14]
+          const along = (x * m[8] + z * m[10]) / (m[8] ** 2 + m[10] ** 2)
+          return Math.abs(x * m[10] - z * m[8]) < 0.002 &&
+            Math.abs(along - (r.backwards ? -0.8 : 0.8)) < 0.1
+        })
+        assert.ok(matches, 'ski tail misses the groove at ' + i)
+      }
+    }
+  }
 })

@@ -20,7 +20,8 @@ npm pack
 To check the snow materials in both HDR and basic mode, install Playwright's
 Chromium once with `npx playwright install chromium`, then run
 `npm run test:render`. The browser test renders a small slope locally and
-checks daylight on snow and clothing, worn grooming, tracks and custom scenery.
+checks daylight, worn grooming, powder in sun and snowfall, recessed tracks
+and custom scenery.
 
 The development install pins the same renderer revision as the games. The package
 uses the consuming game's `@nbonamy/3d` and `three@0.187.0` as peers. It is

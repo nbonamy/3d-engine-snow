@@ -153,13 +153,21 @@ excludes its end. Open grooming uses `network.locate(e, n)` for offset,
 distance and edge width.
 
 Spread `snowRendering({ ride })` into `world.rendering`. Set `texturedTracks`
-to false to use the track mesh alone. For a groomed run, add the returned
-`piste.surface` to `world.rendering.materials.surfaces` and supply the
+to false to skip the track texture on sampler-limited scenes. For a groomed
+run, add `piste.surface` to `world.rendering.materials.surfaces` and supply the
 `corduroy` and `snow` textures. After configuring materials and lighting,
 call `applyWeather(world, { weather, night, masts, tint, multiplayer })` once
 before loading the world. Weather is `sunny`, `snow` or `fog`. The optional
 daylight tint leaves the night palette intact. Reserve extra sprite capacity
 for crowds after weather is applied.
+
+Supply `world.textures.snow` for powder. The same map gives sunny slopes
+wind ripples and glints, and falling snow a smoother, softer surface.
+In HDR, set `lighting.shadowRadius` and `rendering.shadow.size` so powder
+stays smooth under low sunlight while riders still cast shadows.
+Boards cut a trough and skis leave two grooves that widen and can merge in
+a skid. These cuts affect rendering only. Collision height and handling
+still come from the course.
 
 On groomed runs, `applyWeather` adds old ski cuts, wider board turns and
 patches of loose snow to the ridges. They stay fixed in world space and
@@ -198,7 +206,10 @@ function draw(scene, r, t, delta, brake, other, viewKey = false) {
 ```
 
 Here `player`, `trace` and `spray` come from `rider`, `track` and `powder`.
-Pass the original run to tracks and spray. The optional
+Use the same builder for the rider and track. Slot 0 follows the player.
+With `multiplayer: true`, slot 1 follows the rival. Call `animate` before
+`trace` so each groove starts at the trailing end of its ski, including
+in switch. Pass the original run to tracks and spray. The optional
 `windowCourse(s, x, eyeE, eyeN, t, course)`
 callback streams scenery and can return visible tiles. `gradeFactor` defaults
 to 0.91. Set `clearValley` to leave more sky above a sunny open descent.

@@ -1,4 +1,5 @@
 import { clamp } from './math.js'
+import { rows, skiBindings, updateCuts } from './cuts.js'
 
 const { sin, cos, random, abs } = Math
 const cross = [-0.32, -0.24, -0.19, -0.15, -0.115, -0.09, -0.03, 0.04, 0.08, 0.105, 0.15, 0.205, 0.26, 0.33]
@@ -10,13 +11,172 @@ const relief = [
 // inside edges so the original snow remains visible between tracks.
 const skiCross = [-0.122, -0.093, -0.068, 0, 0.042, 0.072, 0.112]
 const skiRelief = [-0.048, 0.018, 0.036, 0.002, 0.013, 0.024, -0.07]
-const rows = 54
+// From the outside towards the centre. The wall normals point into the
+// groove. Only the loose snow outside it varies from section to section.
+const boardCut = {
+  edge: 3,
+  reach: [0.225, 0.173, 0.143, 0.127, 0.106, 0.077, 0.026],
+  fan: [0.82, 0.67, 0.41, 0.20, 0.163, 0.106, 0.042],
+  rise: [-0.045, 0.007, 0.017, 0.014, -0.051, -0.082, -0.098],
+  light: [0.76, 0.77, 0.85, 0.78, 0.78, 0.58, 0.55],
+  slope: [0, 0.05, 0.08, -0.12, -2.6, -0.94, -0.25],
+}
+const skiCut = {
+  edge: 2,
+  reach: [0.105, 0.079, 0.06, 0, -0.035, -0.06, -0.088],
+  rise: [-0.05, 0.008, 0.012, -0.075, -0.039, 0.013, -0.06],
+  light: [0.76, 0.79, 0.75, 0.56, 0.63, 0.76, 0.75],
+  slope: [0, 0.05, -0.26, -0.30, 0.95, 0.19, -0.12],
+}
+
+// Sample just before the tips curl up. Binding stagger, slope and roll are
+// already in the projected pose. In switch the noses become the trailing ends.
+function tails(bindings, r, angle) {
+  if (!bindings.left || bindings.time !== r.time || r.pivot) return
+  const a = bindings.left.elements, b = bindings.right.elements
+  const back = a[10] * cos(angle) - a[8] * sin(angle)
+  const z = back > 0 ? 0.77 : -0.77
+  const x = a[12] + z * a[8], s = -a[14] - z * a[10]
+  const dx = b[12] + z * b[8] - x, ds = -b[14] - z * b[10] - s
+  const distance = Math.hypot(dx, ds)
+  const side = Math.sign(dx * cos(angle) - ds * sin(angle))
+  if (!side || distance < 0.16) return
+  return {
+    x: x + dx / 2, s: s + ds / 2, spread: distance / 2,
+    dx: side * dx / distance, ds: side * ds / distance,
+  }
+}
+
+// Cut one continuous board trough or two ski grooves in the snow. A ski
+// sweeps a wider path as it slips sideways. When those paths overlap, the
+// last ridge between the skis collapses into the floor of the turn.
+function powderRow(r, stance, spacing, pivot, sweep, scale, frame) {
+  const { ground = r.course.height } = r.course
+  const skis = r.ride === 'skis'
+  const profile = skis ? skiCut : boardCut
+  const load = clamp(0.7 * r.lean + sin(r.board - r.heading), -1, 1) * r.pressure
+  const angle = r.board - r.heading - (r.braking || 0) * 0.67
+  const swept = 0.112 + 0.65 * abs(sin(angle)) + 0.065 * abs(load) + 0.28 * pivot
+  const width = Math.min(2 * spacing, swept)
+  const merge = skis ? clamp((swept - 2 * spacing) / 0.085) : 0
+  const depth = 0.73 + 0.23 * r.course.depth(r.x, r.s) + 0.1 * r.pressure
+  const points = []
+  for (let j = 0; j < cross.length; j++) {
+    const side = Math.sign(cross[j])
+    const i = side < 0 ? j : cross.length - 1 - j
+    const outside = Math.max(0, -side * load)
+    let reach
+    if (skis) {
+      reach = spacing + skiCut.reach[i] * (width / 0.12)
+      if (i < skiCut.edge) reach += outside * (i ? 0.22 : 0.56)
+      if (i >= 5) reach = Math.max(reach, 0)
+    } else reach = boardCut.reach[i] * scale + boardCut.fan[i] * outside
+    const d = side * reach - (stance ? 0 : sweep)
+    const x = stance ? stance.x + d * stance.dx : frame.e + d * frame.dx
+    const s = stance ? stance.s + d * stance.ds : frame.n + d * frame.ds
+    const rim = i > 0 && i < profile.edge
+    const floor = i > profile.edge && (!skis || i < 5)
+    const chip = rim ? random() - 0.5 : 0
+    const flatten = i >= 4 ? merge : 0
+    const slope = side * (profile.slope[i] + chip * (0.12 + 0.5 * outside)) * (1 - flatten)
+    let rise = profile.rise[i]
+    if (floor) rise *= depth
+    if (rim) rise *= 1 + outside * 4.7 + chip * (0.73 + outside * 1.7)
+    if (i >= 5 && merge) rise = 0.013 - 0.062 * merge
+    points.push({
+      x, y: ground(x, s) + rise, s,
+      loose: i < profile.edge ? 0.18 + 0.82 * outside : i === profile.edge ? 0.08 + 0.5 * outside : 0.04,
+      cap: floor || flatten ? 0.014 - rise : 0,
+      light: (profile.light[i] * (1 - flatten) + 0.64 * flatten) * (1 + chip * 0.29),
+      nx: frame.nx + slope * frame.dx,
+      nz: frame.nz - slope * frame.ds,
+    })
+  }
+  // The shader interpolates the inner edges as a fraction of this span.
+  const cut = {
+    left: points[profile.edge],
+    right: points.at(-1 - profile.edge),
+    width: skis ? width / (2 * spacing + width) : 0,
+  }
+  return { points, cut }
+}
+
+function trackRow(r, spread, bindings, groomed, carve) {
+  const { height, ground = height } = r.course
+  const skis = r.ride === 'skis', sled = r.ride === 'sled'
+  const sweep = (skis ? 0.23 : sled ? 0.12 : 0.48) * sin(r.board - r.heading)
+  // The broadside of the equipment brushes out a wider strip in a switch.
+  const pivot = r.pivot ? sin(Math.PI * r.pivot) : 0
+  const k = 0.85 + abs(sweep) * 1.4 + r.pressure * 0.22 + 1.3 * pivot
+  const cut = groomed ? 0.31 : 1
+  let nx, nz, stance
+  if (groomed || (carve && !sled)) {
+    const { e, n, bearing = 0 } = r.course.world?.(r.x, r.s) ?? { e: r.x, n: r.s }
+    nx = ground(e - 0.5, n) - ground(e + 0.5, n)
+    nz = ground(e, n + 0.5) - ground(e, n - 0.5)
+    const angle = r.heading + bearing
+    if (skis) stance = tails(bindings, r, angle)
+    if (!groomed) {
+      const frame = { e, n, nx, nz, dx: cos(angle), ds: -sin(angle) }
+      const spacing = stance?.spread ?? Math.max(0.08, spread + 0.42 * pivot)
+      return powderRow(r, stance, spacing, pivot, sweep, k, frame)
+    }
+  }
+
+  // Hardpack, snowmobile treads and standalone strips without a snow shader.
+  const points = []
+  for (let j = 0; j < cross.length; j++) {
+    const side = Math.sign(cross[j])
+    const index = side < 0 ? j : cross.length - 1 - j
+    const berm = clamp(-side * (r.slip * 0.17 + r.lean * 0.61))
+    const d =
+      (skis
+        ? side * ((stance?.spread ?? spread + 0.42 * pivot) - skiCross[index] * cut)
+        : sled
+          ? cross[j] * ((groomed ? 0.78 : 1.46) + 1.5 * pivot)
+          : cross[j] * k * cut * (1 + cut * (berm * 0.37 + random() * 0.27))) - (stance ? 0 : sweep)
+    const x = r.x + d * cos(r.heading),
+      s = r.s - d * sin(r.heading)
+    const profile = skis ? skiRelief[index] : relief[j]
+    if (groomed) {
+      const p = stance ? { e: stance.x + d * stance.dx, n: stance.s + d * stance.ds } : r.course.world?.(x, s)
+      const e = p?.e ?? x, n = p?.n ?? s
+      const rise = profile > 0 ? 0.006 + profile * 0.12 : profile
+      const tone = skis ? (index === 3 ? 0.54 : 1) : sled ? 0.9 + 0.08 * cos(29 * s) : shade[j]
+      const light = 0.65 * (0.37 + 0.59 * tone + 0.08 * random())
+      points.push({ x: e, y: ground(e, n) + rise, s: n, light, nx, nz, groomed })
+      continue
+    }
+    const ramp = profile > 0.03
+    const rise = ramp ? profile * (0.42 + random() * 0.99 + berm * 1.13) : profile
+    const y = height(x, s) + rise + (rise > 0 ? 0.015 : 0)
+    const light =
+      (skis
+        ? 1.06 - 0.46 * Number(abs(skiCross[index]) < 0.042)
+        : sled && abs(d) < 0.216
+          ? 0.58 + 0.23 * cos(17 * s)
+          : shade[j]) *
+      (0.74 + random() * 0.48)
+    const p = r.course.world?.(x, s)
+    points.push({
+      x: p?.e ?? x,
+      y,
+      s: p?.n ?? s,
+      light,
+      nx: ramp ? (random() - 0.5) * 1.38 : (random() - 0.5) * 0.49,
+      nz: -0.31 + (random() - 0.5) * 0.77,
+    })
+  }
+  return { points }
+}
+
 // Cross sections are fixed in the snow while the board moves away.
 // A buried row at each takeoff and landing separates the two grooves.
 export const stripVertices = rows * cross.length
 export const stripIndices = (rows - 1) * (cross.length - 1) * 6
 export function track(b, index = 0, piste) {
   const offset = index * stripVertices
+  const bindings = skiBindings(b, index)
   b.patch(cross.length - 1, rows - 1, () => [0, -400, 0], [1, 1, 1, 25])
   const samples = []
   let last = 0,
@@ -33,93 +193,42 @@ export function track(b, index = 0, piste) {
       last = 0
       gap = true
     } else if (station - last < 0.15) return
-    const { height, ground = height } = r.course
+    const masks = scene.uniforms?.uSnowEdges?.value
+    const carve = masks && index < masks.length / (4 * rows)
     const buried = !!(r.air || r.rail || r.ice)
     // Keep the takeoff intact while airborne, and never bridge across ice.
     if (r.time && (!buried || !gap)) {
-      const skis = r.ride === 'skis',
-        sled = r.ride === 'sled'
-      const sweep = (skis ? 0.23 : sled ? 0.12 : 0.48) * sin(r.board - r.heading)
-      // The broadside of the equipment brushes out a wider strip in a switch.
-      const pivot = r.pivot ? sin(Math.PI * r.pivot) : 0
-      const k = 0.85 + abs(sweep) * 1.4 + r.pressure * 0.22 + 1.3 * pivot
-      // Record the surface at contact. A turn across the piste edge must
-      // leave the already-cut part of the track undisturbed.
-      const groomed = piste?.contains(r.x, r.s, r.course)
-      const cut = groomed ? 0.31 : 1
-      let nx, nz
-      if (groomed) {
-        const { e, n } = r.course.world?.(r.x, r.s) ?? { e: r.x, n: r.s }
-        nx = ground(e - 0.5, n) - ground(e + 0.5, n)
-        nz = ground(e, n + 0.5) - ground(e, n - 0.5)
-      }
-      const section = []
-      for (let j = 0; j < cross.length; j++) {
-        const side = Math.sign(cross[j])
-        const index = side < 0 ? j : cross.length - 1 - j
-        const berm = clamp(-side * (r.slip * 0.17 + r.lean * 0.61))
-        const d =
-          (skis
-            ? side * (spread + 0.42 * pivot - skiCross[index] * cut)
-            : sled
-              ? cross[j] * ((groomed ? 0.78 : 1.46) + 1.5 * pivot)
-              : cross[j] * k * cut * (1 + cut * (berm * 0.37 + random() * 0.27))) - sweep
-        const x = r.x + d * cos(r.heading),
-          s = r.s - d * sin(r.heading)
-        const profile = skis ? skiRelief[index] : relief[j]
-        if (groomed) {
-          // On hardpack the edge scores the ribs without shovelling up
-          // snow. Keep the two narrow ski cuts centred under each foot.
-          const { e, n } = r.course.world?.(x, s) ?? { e: x, n: s }
-          const rise = profile > 0 ? 0.006 + profile * 0.12 : profile
-          const tone = skis ? (index === 3 ? 0.54 : 1) : sled ? 0.9 + 0.08 * cos(29 * s) : shade[j]
-          const light = 0.65 * (0.37 + 0.59 * tone + 0.08 * random())
-          section.push({ x: e, y: ground(e, n) + rise, s: n, light, nx, nz, groomed })
-          continue
-        }
-        const ramp = profile > 0.03
-        const rise = ramp ? profile * (0.42 + random() * 0.99 + berm * 1.13) : profile
-        const y = height(x, s) + rise + (rise > 0 ? 0.015 : 0)
-        const light =
-          (skis
-            ? 1.06 - 0.46 * Number(abs(skiCross[index]) < 0.042)
-            : sled && abs(d) < 0.216
-              ? 0.58 + 0.23 * cos(17 * s)
-              : shade[j]) *
-          (0.74 + random() * 0.48)
-        const p = r.course.world?.(x, s)
-        section.push({
-          x: p?.e ?? x,
-          y,
-          s: p?.n ?? s,
-          light,
-          nx: ramp ? (random() - 0.5) * 1.38 : (random() - 0.5) * 0.49,
-          nz: -0.31 + (random() - 0.5) * 0.77,
-        })
-      }
-      if (gap || buried) samples.push(section.map((p) => ({ ...p, y: p.y - 0.46 })))
-      if (!buried) samples.push(section)
+      // Surface changes affect only the new section at contact.
+      const row = trackRow(r, spread, bindings, piste?.contains(r.x, r.s, r.course), carve)
+      if (gap || buried) samples.push({ points: row.points.map(p => ({ ...p, y: p.y - 0.46 })) })
+      if (!buried) samples.push(row)
       gap = buried
       if (samples.length > rows) samples.splice(0, samples.length - rows)
     }
     last = station
-    const { position, normal, pigment } = scene.model.geometry.attributes
+    if (carve) updateCuts(scene.uniforms, index, samples)
+    const { position, normal, pigment, uv } = scene.model.geometry.attributes
     for (let i = 0; i < rows; i++) {
-      const section = samples[Math.max(0, samples.length - rows + i)]
+      const k = Math.max(0, samples.length - rows + i)
+      const row = samples[k]
+      // Close both ends, including the tail as old sections scroll away.
+      const cap = row?.cut && (!samples[k - 1]?.cut || !samples[k + 1]?.cut)
       for (let j = 0; j < cross.length; j++) {
         const n = offset + i * cross.length + j
-        if (!section) {
+        if (!row) {
           position.setXYZ(n, 0, -400, 0)
           continue
         }
-        const { x, y, s, light, nx, nz, groomed } = section[j]
-        position.setXYZ(n, x, y, -s)
+        const { x, y, s, light, nx, nz, groomed, loose } = row.points[j]
+        position.setXYZ(n, x, cap ? y + row.points[j].cap : y, -s)
         normal.setXYZ(n, nx, 1, nz)
+        if (carve) uv.setXY(n, loose ?? 0, row.cut ? -1 : 0)
         if (groomed) pigment.setXYZW(n, light, light * 1.08, light * 1.19, 20)
+        else if (row.cut) pigment.setXYZW(n, light * 0.74, light * 0.82, light * 0.93, 25)
         else pigment.setXYZW(n, light * 0.74, light * 0.89, light * 1.08, 25)
       }
     }
-    for (const a of [position, normal, pigment]) {
+    for (const a of carve ? [position, normal, pigment, uv] : [position, normal, pigment]) {
       a.addUpdateRange(offset * a.itemSize, stripVertices * a.itemSize)
       a.needsUpdate = true
     }

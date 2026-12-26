@@ -111,7 +111,7 @@ test('wear uses the existing groomer and powder maps on stadium, survey and open
   }
 })
 
-test('snowfall and ungroomed runs leave the scene shader and materials alone', () => {
+test('powder and snowfall need no shader when the world has no snow texture', () => {
   const empty = {}
   applyWeather(empty)
   assert.deepEqual(empty, {})
@@ -120,6 +120,24 @@ test('snowfall and ungroomed runs leave the scene shader and materials alone', (
     const before = structuredClone(world.rendering.materials)
     applyWeather(world, { weather })
     assert.deepEqual(world.rendering.materials, before)
+  }
+})
+
+test('sunny powder and fresh snowfall share the existing snow sampler without grooming', () => {
+  for (const textured of [true, false]) {
+    const plans = ['sunny', 'snow'].map(weather => {
+      const world = scene(course(), weather, textured)
+      world.textures = { snow: 'powder' }
+      const original = surfacePlan(world.rendering)
+      applyWeather(world, { weather })
+      const plan = surfacePlan(world.rendering)
+      assert.equal(plan.maps.filter(m => m.key === 'snow').length, 1)
+      assert.ok(plan.maps.every(m => original.maps.some(prev => prev.key === m.key)))
+      assert.ok(plan.uniforms.uSnowEdges)
+      return plan
+    })
+    assert.notEqual(plans[0].custom, plans[1].custom)
+    assert.notEqual(plans[0].uniforms.uSnowEdges.value, plans[1].uniforms.uSnowEdges.value)
   }
 })
 

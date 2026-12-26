@@ -5,6 +5,7 @@ import { skier } from './skier.js'
 import { riderSkeleton, bindSuit, replaySuit } from './skeleton.js'
 import { v, pose, hinge, segment, upperArm, forearm, legSegment } from './rig.js'
 import { clamp, ridingYaw, ridingPitch } from './run.js'
+import { skiBindings } from './cuts.js'
 
 const { sin, cos, abs } = Math
 const black = [0.009, 0.014, 0.026, 8],
@@ -476,6 +477,7 @@ export function rider(b, ride = 'board', rival = false) {
     sled = ride === 'sled',
     forward = skis || sled
   const stance = sled ? null : skis ? skier : snowboarder
+  const bindings = skis && skiBindings(b, Number(rival))
   const skinned = stance && !!b.skinned
   const makePose = () => {
     const skeleton = skinned ? riderSkeleton(ride) : undefined
@@ -559,6 +561,7 @@ export function rider(b, ride = 'board', rival = false) {
   }))
   function animate(scene, r, t) {
     if (!r) {
+      if (bindings) bindings.time = undefined
       if (!hidden) {
         live.skeleton?.hide()
         for (const move of parts) move(scene.model.updateTransform, buried, 0)
@@ -571,7 +574,7 @@ export function rider(b, ride = 'board', rival = false) {
     // chase frame. Hide loose poles and any equipment flipping through the eye.
     const first = !rival && r.firstPerson
     const flipping = first && abs(ridingPitch(r)) > 0.0001
-    const spread = position(
+    const body = position(
       r,
       t,
       live,
@@ -582,7 +585,12 @@ export function rider(b, ride = 'board', rival = false) {
       rival ? null : scene.uniforms.groundTransform.value,
     )
     if (first) live.skeleton?.hide()
-    return spread
+    if (bindings) {
+      bindings.time = r.time
+      bindings.left = body.limbs[0].ski
+      bindings.right = body.limbs[1].ski
+    }
+    return body?.spread
   }
   function ghostParts(r) {
     // Share geometry, never spring state, pole timing or the player's shadow.
@@ -638,7 +646,7 @@ export function rider(b, ride = 'board', rival = false) {
         }
       }
       skeleton?.finish(body, flip, r.grab)
-      return body.spread
+      return body
     }
     const fly = clamp(air * 4) * clamp((y - height(x, s)) * 2)
     const rotation = ridingYaw(r)

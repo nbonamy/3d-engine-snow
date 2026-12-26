@@ -1,4 +1,5 @@
 import { clamp } from './math.js'
+import { cutShader } from './cuts.js'
 
 // Fresh objects per world so callers can add their own materials and textures.
 export function snowRendering({ ride = 'board', texturedTracks = true } = {}) {
@@ -10,7 +11,11 @@ export function snowRendering({ ride = 'board', texturedTracks = true } = {}) {
         { id: 26, texture: 'nylon', roughness: 0.72, relief: 0.0035 },
         // The track mesh carries its own relief on sampler-limited scenes.
         texturedTracks
-          ? { id: 25, texture: 'snow', projection: 'xz', tileSize: 1.55, roughness: 0.79, relief: 0.019 }
+          ? {
+              id: 25, texture: 'snow', projection: 'xz', roughness: 0.79,
+              tileSize: ride === 'sled' ? 1.55 : 0.27,
+              relief: ride === 'sled' ? 0.019 : 0.00055,
+            }
           : { id: 25, roughness: 0.79 },
       ],
     },
@@ -26,7 +31,7 @@ export function applyWeather(
   world,
   { weather = 'sunny', night = false, masts, tint: daylightTint, multiplayer = false } = {},
 ) {
-  if (weather !== 'snow') configurePiste(world, weather === 'sunny' && !night)
+  configureSnow(world, weather, night, multiplayer)
   if (night) {
     Object.assign(world.lighting, {
       sunlight: [0.18, 0.25, 0.54],
@@ -128,18 +133,22 @@ function pisteDaylight({ lighting, rendering }) {
   #endif`
 }
 
-function configurePiste(world, clear) {
+function configureSnow(world, weather, night, multiplayer) {
   const materials = world.rendering?.materials
-  const groom = materials?.surfaces?.find((s) => s.id === 21 && s.texture === 'corduroy')
-  if (!groom || materials.types?.snow == null) return
+  if (materials?.types?.snow == null) return
+  const surfaces = materials.surfaces ?? []
+  const groom = weather !== 'snow' && surfaces.find((s) => s.id === 21 && s.texture === 'corduroy')
+  if (!groom && !world.textures?.snow) return
 
-  const daylight = clear ? pisteDaylight(world) : ''
+  const clear = weather === 'sunny' && !night
+  const daylight = groom && clear ? pisteDaylight(world) : ''
+  const cuts = world.textures?.snow && surfaces.some(s => s.id === 25) ? cutShader(multiplayer) : null
 
   // The snow preset already binds this image. Reuse its sampler for the track
   // so ice, signs and landscape still fit in 16 units. A custom shader can
   // refer to surfaceMap slots by number, so leave its binding order intact.
   const shader = materials.shader
-  const track = materials.surfaces.find((s) => s.id === 25 && s.texture === 'snow' && s.projection === 'xz')
+  const track = surfaces.find((s) => s.id === 25 && s.texture === 'snow' && s.projection === 'xz')
   let trackDetail = ''
   if (track && !shader) {
     const { tileSize = 1, relief = 0 } = track
@@ -152,12 +161,98 @@ function configurePiste(world, clear) {
   }`
   }
 
-  // Wrap the pinned renderer's finishMaterial call in both HDR and basic.
-  // Change only the material inputs to its normal shadow, lamp and light passes.
+  if (cuts) trackDetail += `
+  // The moving strip sets V to -1 for a fresh cut and U to the
+  // amount of loose snow. Preserve clean walls beside the churned bank.
+  if (kind==25.) {
+    bool fresh=abs(coord.y+1.)<.001;
+    float loose=fresh?coord.x:0.;
+    float lump=noise(P.xz*15.)-.5;
+    float chip=noise(P.xz*37.)-.5;
+    n=bump(n,loose*(.018*lump+.005*chip));${track ? `
+    if (fresh) diffuse/=vec3(.681,.717,.784);` : ''}
+    diffuse*=1.+loose*(.47*lump+.25*chip);
+  }`
+
+  // Wrap the pinned renderer's material pass in both HDR and basic.
   materials.shader = {
     ...shader,
+    uniforms: { ...shader?.uniforms, ...cuts?.uniforms },
     fragment: `${shader?.fragment ?? defaultSurface}
 #ifdef SNOW_MAP
+${cuts?.fragment ?? ''}
+${groom ? groomSurface(groom) : ''}
+${powderShadow(world)}
+void powderSnow(inout vec3 n, inout vec3 diffuse, inout vec3 f0, inout float rough) {
+  vec3 base=normalize(N)*(gl_FrontFacing?1.:-1.);
+  vec2 p=mat2(.8,.6,-.6,.8)*P.xz;
+  f0=vec3(.037);
+  ${powderSurface(weather, clear)}
+  n=bump(base,snowParams.y*height);
+  ${cuts ? 'if (cutSnow()) discard;' : ''}
+}
+void snowFinish(vec2 uv, float kind, inout vec3 n, inout vec3 diffuse, inout vec3 f0,
+                inout float rough, inout float reflection, inout bool coated, inout vec3 emitted) {
+  if (kind==MAT_SNOW) powderSnow(n,diffuse,f0,rough);
+  else finishMaterial(uv,kind,n,diffuse,f0,rough,reflection,coated,emitted);${trackDetail}
+  ${groom ? 'if (kind==21.) groomSnow(n,diffuse,rough);' : ''}${daylight}
+}
+#define finishMaterial snowFinish
+#endif`,
+  }
+}
+
+// On grazing slopes neighbouring shadow samples can fall under the snow,
+// printing the filter pattern into the powder. Move the depth comparison
+// towards the sun without shifting the shadow in the plane of the light.
+function powderShadow({ lighting, rendering }) {
+  const radius = lighting?.shadowRadius, size = rendering.shadow?.size
+  if (!radius || !size) return ''
+  const texel = 2 * radius / size
+  return `
+#if defined(SURFACE_HDR) && !defined(NO_SHADOWS)
+float powderVisibility(vec3 p,vec3 n) {
+  if (materialOf(materialCode)==MAT_SNOW) {
+    float cosine=clamp(dot(n,sun),0.,1.);
+    p+=sun*(float(${Math.min(0.05, 1.2 * texel)})*(1.-cosine*cosine)/max(cosine,.33));
+  }
+  return visible(p,n);
+}
+#define visible powderVisibility
+#endif`
+}
+
+// Choose the texture once per world. Both patterns use one filtered sample
+// of the course's snow map, with the details fixed in mountain coordinates.
+function powderSurface(weather, clear) {
+  if (weather === 'snow') return `
+  // New snowfall fills in small hollows and buries the wind crust.
+  float drift=noise(p*vec2(.18,.31))-.5;
+  float settling=noise(p*.92+drift)-.5;
+  vec3 flakes=texture(snowMap,p/(snowParams.x*.42),1.25).rgb;
+  float height=.014*drift+.0018*settling+.00011*(flakes.g-.72);
+  diffuse=mat.rgb*mix(vec3(.7,.735,.8),flakes,.065)*(1.+.035*drift+.014*settling);
+  rough=.87;`
+
+  return `
+  // Soft drifts in the lee give way to rippled snow on windward faces.
+  float wind=smoothstep(.22,.78,noise(p*.047)+.8*dot(base.xz,vec2(.6,-.8)));
+  float drift=noise(p*vec2(.29,.64))-.5;
+  float ripple=noise(p*vec2(.77,4.3)+drift*2.7)-.5;
+  vec3 texel=texture(snowMap,p/(snowParams.x*.68),.85).rgb;
+  float grain=texel.g-.72;
+  float broken=.10+.19*wind;
+  float height=.015*drift+.005*ripple*(.11+.89*wind)+.0015*grain*broken;
+  diffuse=mat.rgb*mix(vec3(.681,.717,.784),texel,broken)*(1.+.054*drift+.039*wind*ripple);
+  rough=.75-.07*wind;${clear ? `
+  // Let nearby crystals catch the sun without glitter in the distance.
+  float crystal=smoothstep(.11,.24,grain)*(1.-smoothstep(.012,.05,length(fwidth(p))));
+  rough-=.37*crystal;
+  f0+=.08*crystal;` : ''}`
+}
+
+function groomSurface(groom) {
+  return `
 void groomSnow(inout vec3 n, inout vec3 diffuse, inout float rough) {
   // A tile spans 256 ribs. Fade the detail below pixel size. Keep bump
   // derivatives outside per-pixel branches, even at the edge of the fade.
@@ -208,13 +303,5 @@ void groomSnow(inout vec3 n, inout vec3 diffuse, inout float rough) {
   float loose=wear*(.33*powder+.12*chips+.14*churn+.11*clumps);
   diffuse*=1.+detail*(loose+.145*lip-vec3(.275,.208,.135)*cut);
   rough+=detail*(.08*wear-.15*cut);
-}
-void pisteFinish(vec2 uv, float kind, inout vec3 n, inout vec3 diffuse, inout vec3 f0,
-                 inout float rough, inout float reflection, inout bool coated, inout vec3 emitted) {
-  finishMaterial(uv,kind,n,diffuse,f0,rough,reflection,coated,emitted);${trackDetail}
-  if (kind==21.) groomSnow(n,diffuse,rough);${daylight}
-}
-#define finishMaterial pisteFinish
-#endif`,
-  }
+}`
 }
