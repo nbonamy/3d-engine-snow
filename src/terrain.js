@@ -13,6 +13,7 @@ const cells = 128,
   vertices = row * row
 const faceCount = 6 * cells * cells
 const rimCount = faceCount * 0.75
+const maxGroomStep = 2
 const street = [0.16, 0.19, 0.23], water = [0.023, 0.135, 0.17]
 
 // Both the rolling grid and the scenery that follows it use this layout.
@@ -66,6 +67,27 @@ function summit(b, terrain, project) {
   b.emit(g, [0.85, 0.89, 0.97, 28])
 }
 
+// A scroll moves whole rows of world samples within the same buffers.
+// Leave out both rims and their immediate neighbours: the coarse-edge
+// interpolation changes the heights at the rim and the normals beside it.
+function scrollInterior(attributes, base, dx, dy) {
+  const left = 2 + Math.max(0, -dx), right = row - 2 - Math.max(0, dx)
+  const top = 2 + Math.max(0, -dy), bottom = row - 2 - Math.max(0, dy)
+  if (left >= right || top >= bottom) return
+  for (const { array, itemSize } of attributes) {
+    const shift = (dy * row + dx) * itemSize
+    const length = (right - left) * itemSize
+    // copyWithin handles horizontal overlap. Visit the rows in the order
+    // that leaves the next source intact when scrolling vertically.
+    for (let j = top; j < bottom; j++) {
+      const y = dy < 0 ? bottom - 1 - (j - top) : j
+      const dest = (base + y * row + left) * itemSize
+      array.copyWithin(dest, dest + shift, dest + shift + length)
+    }
+  }
+  return (i, j) => i >= left && i < right && j >= top && j < bottom
+}
+
 export function relief(b, course, tracks = 1, piste) {
   const grid = new BufferGeometry()
   const { levels, vertex, first: end } = layout(tracks, course.terrain)
@@ -88,15 +110,33 @@ export function relief(b, course, tracks = 1, piste) {
       attributes: { position, normal, pigment, uv },
     } = model.geometry
     for (const a of [index, position, normal, pigment, uv]) a.setUsage(DynamicDrawUsage)
+    // Piste UVs cover only surveyed strips. Cache the projection separately
+    // so scrolling never copies an old texture coordinate onto an unmapped
+    // vertex beside a groomed triangle. NaN marks a missing projection.
+    const pisteEnd = levels.find(level => level.step > maxGroomStep).base
+    const pisteUV = piste && new BufferAttribute(new Float32Array(2 * pisteEnd), 2)
     function upload(attr, first, n) {
       attr.addUpdateRange(first * attr.itemSize, n * attr.itemSize)
       attr.needsUpdate = true
     }
-    function surface(level, base) {
-      const { x, y, step } = level
-      const groom = piste && step <= 2
+    function surface(level, base, x, y) {
+      const { step } = level
+      const shiftX = (x - level.x) / step, shiftY = (y - level.y) / step
+      level.x = x
+      level.y = y
+      const crests = terrain.crests?.(level, cells)
+      const groom = piste && step <= maxGroomStep
+      // Pinned peaks may move independently of the grid as the rings shift.
+      const regular = !crests?.size && !level.extra
+      const kept = regular && level.regular &&
+        scrollInterior([position, normal, pigment, groom ? pisteUV : uv], base, shiftX, shiftY)
+      level.regular = regular
       for (let j = 0, k = 0; j < row; j++)
         for (let i = 0; i < row; i++, k++) {
+          if (kept && kept(i, j)) {
+            heights[k] = position.getY(base + k)
+            continue
+          }
           const e = x + i * step,
             n = y + j * step
           heights[k] = ground(e, n)
@@ -105,7 +145,6 @@ export function relief(b, course, tracks = 1, piste) {
             heights[k] -= 200 * clamp((960 - r) / 420)
           }
         }
-      const crests = terrain.crests?.(level, cells)
       if (crests) for (const [k, pt] of crests) heights[k] = pt.height ?? heights[k]
       for (let i = 1; i < cells; i += 2) {
         for (const k of [i, vertices - 1 - i]) heights[k] = 0.5 * (heights[k - 1] + heights[k + 1])
@@ -113,6 +152,7 @@ export function relief(b, course, tracks = 1, piste) {
       }
       for (let j = 0, k = 0; j < row; j++)
         for (let i = 0; i < row; i++, k++) {
+          if (kept && kept(i, j)) continue
           const crest = crests?.get(k)
           const e = crest?.e ?? x + i * step,
             n = crest?.n ?? y + j * step,
@@ -135,7 +175,8 @@ export function relief(b, course, tracks = 1, piste) {
           }
           const mask = sample(e, n, true)
           const trail = clamp(-mask)
-          if (groom && piste.map(e, n, mask, uv, d)) {
+          if (groom) pisteUV.setX(d, NaN)
+          if (groom && piste.map(e, n, mask, pisteUV, d)) {
             const c = 0.95 + 0.018 * sin(0.35 * e + 0.22 * n) + 0.01 * cos(0.8 * n - 0.41 * e)
             pigment.setXYZW(d, c * 1.02, c * 1.01, c, piste.surface.id)
             continue
@@ -173,6 +214,12 @@ export function relief(b, course, tracks = 1, piste) {
             )
           }
         }
+      if (groom) {
+        for (let d = base; d < base + vertices; d++) {
+          const u = pisteUV.getX(d)
+          if (!Number.isNaN(u)) uv.setXY(d, u, pisteUV.getY(d))
+        }
+      }
       if (groom || step >= 8) upload(uv, base, vertices)
       for (const attr of [position, normal, pigment]) upload(attr, base, vertices)
     }
@@ -224,11 +271,7 @@ export function relief(b, course, tracks = 1, piste) {
         const y = (round(n / (8 * step)) * 8 - cells / 2) * step
         const { base, first } = level
         level.changed = x !== level.x || y !== level.y
-        if (level.changed) {
-          level.x = x
-          level.y = y
-          surface(level, base)
-        }
+        if (level.changed) surface(level, base, x, y)
         if (!level.ready || (prev && (level.changed || prev.changed))) connect(level, prev, base, first)
         level.ready = true
       }

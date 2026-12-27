@@ -31,6 +31,31 @@ test('snow curls away from a loaded edge, disperses and clears on restart', () =
   assert.equal(particles.length, 0)
 })
 
+test('faded spray skips the draw but can reappear when an open mountain rider turns back', () => {
+  const spray = powder(() => 0.2)
+  const r = { ...start('freeride'), course: mountain(), x: 10, pressure: 1, lean: 1, heading: 0, board: 0 }
+  let sprites
+  const scene = { setSprites: items => { sprites = items } }
+  const other = [{ opacity: 0 }, { opacity: 0.0001 }, { opacity: 0.4 }]
+  r.time = 0.05
+  spray(scene, r, r.time, 0.05, false)
+  const plume = sprites.filter(p => p.life)
+  assert.ok(plume.length && plume.every(p => p.textured && p.opacity > 0))
+
+  r.air = 1
+  r.s += 5
+  r.time += 0.01
+  spray(scene, r, r.time, 0.01, false, 0.2, other)
+  assert.ok(plume.every(p => p.opacity === 0))
+  assert.ok(!sprites.some(p => p.life || p === other[0]))
+  assert.deepEqual(sprites.slice(0, 2), other.slice(1))
+
+  r.heading = Math.PI
+  r.time += 0.01
+  spray(scene, r, r.time, 0.01, false)
+  assert.ok(plume.every((p, i) => p.opacity > 0 && sprites[i] === p))
+})
+
 test('twin ski cuts follow the stance and bury both outer edges', () => {
   let width
   const trace = track({
@@ -66,6 +91,37 @@ test('twin ski cuts follow the stance and bury both outer edges', () => {
     assert.ok(row[0].y < 0 && row.at(-1).y < 0)
     for (const { x } of row) assert.ok(row.some((p) => Math.abs(p.x + x) < 0.00001))
     assert.ok(row.some((p) => Math.abs(p.x - spread) < 0.00001))
+  }
+})
+
+test('baking a continuous ski line keeps the previous rows and writes only the new section', () => {
+  const b = createModelBuilder(64)
+  track(b)
+  const stroke = track(b, 1)
+  const scene = { model: b.finish() }
+  const r = { ...start('freeride', 'skis'), course: mountain(), time: 1, leg: 1 }
+  const { position, normal, pigment } = scene.model.geometry.attributes
+  const attributes = [position, normal, pigment]
+  const set = position.setXYZ.bind(position)
+  let writes = 0
+  position.setXYZ = (...args) => {
+    writes++
+    return set(...args)
+  }
+  for (let i = 1; i <= 65; i++) {
+    // Check an early sample, one after landing, and one after a full strip.
+    const before = [3, 23, 65].includes(i) && attributes.map(a => a.array.slice())
+    Object.assign(r, { x: 10, s: i, travelled: i, air: i === 21 })
+    writes = 0
+    stroke(scene, r)
+    if (!before) continue
+    assert.equal(writes, 14)
+    attributes.forEach(({ array, itemSize }, n) => {
+      const start = stripVertices * itemSize
+      assert.deepEqual(array.slice(0, start), before[n].slice(0, start))
+      assert.deepEqual(array.slice(start, -14 * itemSize), before[n].slice(start + 14 * itemSize))
+    })
+    assert.equal(position.getZ(position.count - 1), -i)
   }
 })
 
@@ -107,12 +163,22 @@ function carve(course, ride) {
   })
   return {
     row,
+    scene,
     move(step, extra = {}) {
       Object.assign(r, { s: course.network ? -step : step, travelled: step, time: step / 20 }, extra)
       trace(scene, r)
     },
   }
 }
+
+test('the oldest groove stays capped when the strip switches to plain tracks', () => {
+  const { move, row, scene } = carve(mountain(), 'skis')
+  for (let i = 1; i <= 52; i++) move(i)
+  scene.uniforms = {}
+  for (let i = 53; i <= 58; i++) move(i)
+  assert.ok(row(53)[3].height > 0)
+  assert.ok(row(52)[3].height < -0.045)
+})
 
 test('one continuous board trench and two ski grooves sit below the local snow on either heading', () => {
   for (const c of [survey(), mountain()]) {

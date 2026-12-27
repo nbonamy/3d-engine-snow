@@ -56,3 +56,54 @@ test('rolling ground starts after both riders and updates only when a grid cell 
   assert.equal(position.getZ(center), 4)
   assert.deepEqual(position.array.slice(0, 3 * base), trackMesh)
 })
+
+test('a short scroll samples only the new strip and the seams of the moving snow grid', () => {
+  const c = mountain()
+  let samples = 0, masks = 0
+  const { ground, terrain: { sample } } = c
+  c.ground = (e, n) => {
+    samples++
+    return ground(e, n)
+  }
+  c.terrain.sample = (e, n, mask) => {
+    masks++
+    return sample(e, n, mask)
+  }
+  const b = createModelBuilder(64)
+  const setup = relief(b, c, 0, grooming(c, 'sunny'))
+  const update = setup(b.finish())
+  update(0, 0)
+  samples = masks = 0
+  update(3, 0)
+  assert.ok(samples > 0 && samples < 129 ** 2 / 4, `${samples} height samples`)
+  assert.ok(masks > 0 && masks < 129 ** 2 / 4, `${masks} surface samples`)
+})
+
+test('scrolling in both directions matches rebuilding the snow, seams and piste from scratch', () => {
+  function grid() {
+    const c = mountain()
+    c.ground = (e, n) => 1640 + 1.4 * Math.sin(e) + Math.cos(0.7 * n) - n * 0.3
+    c.terrain.crests = ({ x, step }) => step === 4 && x > -256
+      ? new Map([[5200, { e: x + 161, n: -97, height: 1900 }]]) : undefined
+    const b = createModelBuilder(64)
+    const setup = relief(b, c, 0, grooming(c, 'sunny'))
+    const model = b.finish()
+    const update = setup(model)
+    update(0, 0)
+    const { index, attributes: { position, normal, pigment, uv } } = model.geometry
+    return { update, arrays: { index, position, normal, pigment, uv } }
+  }
+  const moving = grid(), rebuilt = grid()
+  for (const [e, n] of [[4, 0], [-4, 8], [12, -8], [32, 24], [0, 0], [-300, 450]]) {
+    moving.update(e, n)
+    // Outside the survey no piste UVs are assigned. A distant detour
+    // forces a full grid rebuild without disturbing unmapped coordinates.
+    rebuilt.update(65536, 65536)
+    rebuilt.update(e, n)
+    for (const [name, attr] of Object.entries(moving.arrays)) {
+      const expected = rebuilt.arrays[name].array
+      const mismatch = attr.array.findIndex((value, i) => value !== expected[i])
+      assert.equal(mismatch, -1, `${name} after moving to (${e}, ${n})`)
+    }
+  }
+})

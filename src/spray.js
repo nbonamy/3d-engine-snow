@@ -180,6 +180,7 @@ export function track(b, index = 0, piste) {
   b.patch(cross.length - 1, rows - 1, () => [0, -400, 0], [1, 1, 1, 25])
   const samples = []
   let last = 0,
+    plainStrip,
     leg,
     gap = true
   return (scene, r, spread = 0.202) => {
@@ -196,6 +197,7 @@ export function track(b, index = 0, piste) {
     const masks = scene.uniforms?.uSnowEdges?.value
     const carve = masks && index < masks.length / (4 * rows)
     const buried = !!(r.air || r.rail || r.ice)
+    const slide = !carve && !buried && !gap && plainStrip === scene.model.geometry
     // Keep the takeoff intact while airborne, and never bridge across ice.
     if (r.time && (!buried || !gap)) {
       // Surface changes affect only the new section at contact.
@@ -208,7 +210,17 @@ export function track(b, index = 0, piste) {
     last = station
     if (carve) updateCuts(scene.uniforms, index, samples)
     const { position, normal, pigment, uv } = scene.model.geometry.attributes
-    for (let i = 0; i < rows; i++) {
+    const attributes = carve ? [position, normal, pigment, uv] : [position, normal, pigment]
+    // Scenery can bake dozens of samples into one strip in a single frame.
+    // Plain tracks advance one row at a time. Gaps and carved tracks also
+    // change the end caps, so rebuild those from the samples as usual.
+    plainStrip = !carve && position.array && !samples.some(row => row.cut) ? scene.model.geometry : null
+    if (slide) {
+      for (const { array, itemSize } of attributes) {
+        array.copyWithin(offset * itemSize, (offset + cross.length) * itemSize, (offset + stripVertices) * itemSize)
+      }
+    }
+    for (let i = slide ? rows - 1 : 0; i < rows; i++) {
       const k = Math.max(0, samples.length - rows + i)
       const row = samples[k]
       // Close both ends, including the tail as old sections scroll away.
@@ -228,7 +240,7 @@ export function track(b, index = 0, piste) {
         else pigment.setXYZW(n, light * 0.74, light * 0.89, light * 1.08, 25)
       }
     }
-    for (const a of carve ? [position, normal, pigment, uv] : [position, normal, pigment]) {
+    for (const a of attributes) {
       a.addUpdateRange(offset * a.itemSize, stripVertices * a.itemSize)
       a.needsUpdate = true
     }
@@ -390,8 +402,13 @@ export function powder(random = Math.random, weather = 'sunny', night = false, d
     // The second rider contributes only a plume. Project both trails and
     // submit the atmosphere once, from the local camera.
     if (!scene) return particles.slice(-560)
-    const sprites = particles.slice(-1550)
-    if (extra) sprites.push(...extra)
+    // Faded mist near the lens can still cover most of the screen. Keep it
+    // in the simulation for changes of heading, but skip its transparent quad.
+    const sprites = []
+    for (let i = Math.max(0, particles.length - 1550); i < particles.length; i++) {
+      if (particles[i].opacity > 0) sprites.push(particles[i])
+    }
+    if (extra) for (const p of extra) if (p.opacity > 0) sprites.push(p)
     const station = r.travelled ?? r.s
     function drift(distance, offset, rise) {
       const s = r.s + (open ? north * distance - east * offset : distance)
