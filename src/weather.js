@@ -183,11 +183,12 @@ function configureSnow(world, weather, night, multiplayer) {
   }
 
   if (cuts) trackDetail += `
-  // The moving strip sets V to -1 for a fresh cut and U to the
-  // amount of loose snow. Preserve clean walls beside the churned bank.
-  if (kind==25.) {
+  // Skids store loose grains in negative U. Only recessed powder
+  // cuts set V to -1 and need the track texture correction.
+  bool scraped=${groom ? 'kind==20. && coord.x<0.' : 'false'};
+  if (kind==25. || scraped) {
     bool fresh=abs(coord.y+1.)<.001;
-    float loose=fresh?coord.x:0.;
+    float loose=scraped?-coord.x:(fresh?coord.x:0.);
     float lump=noise(P.xz*15.)-.5;
     float chip=noise(P.xz*37.)-.5;
     n=bump(n,loose*(.018*lump+.005*chip));${track ? `

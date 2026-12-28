@@ -1,8 +1,11 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { createModelBuilder } from '@nbonamy/3d'
 import { sound } from '@nbonamy/3d-engine-snow/audio.js'
+import { grooming } from '@nbonamy/3d-engine-snow/grooming.js'
 import { createRun } from '@nbonamy/3d-engine-snow/run.js'
-import { advance, course } from './fixtures.js'
+import { track } from '@nbonamy/3d-engine-snow/spray.js'
+import { advance, course, mountain, survey } from './fixtures.js'
 
 // Capture the Web Audio graph and scheduled parameters without a browser or speakers.
 function audioGraph(t) {
@@ -89,6 +92,56 @@ test('the seven continuous bands share a three-second buffer and pan the turn bu
   assert.equal(graph.gains[0].gain.value, 0)
   assert.equal(mix.mute(), false)
   assert.equal(graph.gains[0].gain.value, 0.74)
+})
+
+test('board scrape follows the current groomed surface, even before the next track sample', (t) => {
+  const graph = audioGraph(t)
+  const mix = sound()
+  mix.wake()
+  t.mock.method(Math, 'random', () => 0.5)
+  function levels(r, brake = false) {
+    mix.update(r, brake)
+    const [sweep, hiss, wind, edge, low, crust, rumble] = graph.sources.map(s => s.output.output.gain.value)
+    return { sweep, hiss, wind, edge, low, crust, rumble, pan: graph.panner.pan.value }
+  }
+  function draw(r, weather) {
+    const b = createModelBuilder(64)
+    const trace = track(b, 0, grooming(r.course, weather))
+    trace({ model: b.finish() }, r)
+  }
+  for (const c of [survey(), mountain()]) {
+    const r = createRun('freeride', c)
+    draw(r, 'sunny')
+    for (let i = 0; i < 60; i++) advance(r, { turn: 1 })
+    const clean = levels(r)
+    const skid = levels(Object.assign(r, { drift: 1, slip: 0.75 * r.speed }))
+    assert.ok(clean.sweep > 0 && clean.sweep < skid.sweep * 0.25)
+    assert.ok(clean.hiss < skid.hiss * 0.25 && clean.rumble < skid.rumble * 0.25)
+    assert.ok(clean.crust < skid.crust * 0.35 && clean.edge < skid.edge * 0.35)
+    assert.equal(clean.wind, skid.wind)
+    assert.equal(clean.low, skid.low)
+    assert.ok(clean.pan < -0.5 && skid.pan < -0.5)
+
+    // Audio leads drawing. Move across a shoulder or into an unmarked gap.
+    Object.assign(r, { drift: 0, slip: 0, ...(c.network ? { x: 8 } : { s: 35 }) })
+    assert.deepEqual(levels(r), levels({ ...r }))
+    Object.assign(r, { x: 0, s: 12 })
+    assert.ok(levels(r).sweep < levels({ ...r }).sweep * 0.25)
+    for (const [field, value] of [['air', 0.2], ['ice', true], ['ride', 'skis']]) {
+      const previous = r[field]
+      r[field] = value
+      assert.deepEqual(levels(r), levels({ ...r }))
+      r[field] = previous
+    }
+    const speed = r.speed
+    r.braking = 1
+    assert.ok(levels(r, true).sweep > clean.sweep * 4)
+    r.speed = 0
+    assert.equal(levels(r, true).hiss, 0, 'braking at rest should be silent')
+    Object.assign(r, { speed, braking: 0 })
+    draw(r, 'snow')
+    assert.deepEqual(levels(r), levels({ ...r }))
+  }
 })
 
 test('serve is safe before wake and rail entry only triggers once per contact', (t) => {

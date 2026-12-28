@@ -1,4 +1,5 @@
-import { clamp } from './math.js'
+import { clamp, mix } from './math.js'
+import { boardPistes, boardSkid } from './board-contact.js'
 import { rows, skiBindings, updateCuts } from './cuts.js'
 
 const { sin, cos, random, abs } = Math
@@ -101,6 +102,42 @@ function powderRow(r, stance, spacing, pivot, sweep, scale, frame) {
   return { points, cut }
 }
 
+// From the untouched corduroy to the centre of the edge mark. A sliding
+// base scrapes a wider, paler swath with loose grains along its shoulders.
+const edgeLight = [0.68, 0.71, 0.68, 0.63, 0.51, 0.34, 0.22]
+const skidLight = [0.68, 0.68, 0.55, 0.48, 0.57, 0.49, 0.56]
+function boardMark(r, e, n, angle, nx, nz) {
+  const { ground = r.course.height } = r.course
+  const skid = boardSkid(r)
+  const yaw = sin(r.board - r.heading - 0.67 * (r.braking || 0))
+  const width = 0.065 + skid * (0.32 + 0.58 * abs(yaw))
+  // Follow the loaded edge near the tail, then the whole base as it slides.
+  const offset = mix(0.11 * r.lean - 0.6 * yaw, -0.09 * yaw, skid)
+  const dx = cos(angle), ds = -sin(angle)
+  const points = []
+  for (let j = 0; j < cross.length; j++) {
+    const side = Math.sign(cross[j])
+    const i = Math.min(j, cross.length - 1 - j)
+    const outside = skid * clamp(-side * yaw * 2)
+    // The two outer vertices are buried. The other twelve span the mark.
+    const across = (j - 1) / (cross.length - 3) - 0.5
+    const d = offset + width * (across + skid * (random() - 0.5) * 0.06)
+    const x = e + d * dx, s = n + d * ds
+    const grain = (random() - 0.5) * skid
+    const lip = i === 1 ? outside : 0
+    const wall = i === 2 ? outside : 0
+    const rise = i ? 0.007 + lip * (0.007 + 0.006 * grain) : -0.04
+    const slope = 0.13 * grain - side * 0.36 * wall
+    points.push({
+      x, y: ground(x, s) + rise, s, groomed: true,
+      loose: i <= 2 ? 0.62 * skid + 0.32 * outside : 0.24 * skid,
+      light: mix(edgeLight[i], skidLight[i], skid) + 0.14 * grain + 0.19 * lip - 0.14 * wall,
+      nx: nx + slope * dx, nz: nz - slope * ds,
+    })
+  }
+  return { points }
+}
+
 function trackRow(r, spread, bindings, groomed, carve) {
   const { height, ground = height } = r.course
   const skis = r.ride === 'skis', sled = r.ride === 'sled'
@@ -115,6 +152,7 @@ function trackRow(r, spread, bindings, groomed, carve) {
     nx = ground(e - 0.5, n) - ground(e + 0.5, n)
     nz = ground(e, n + 0.5) - ground(e, n - 0.5)
     const angle = r.heading + bearing
+    if (groomed && r.ride === 'board') return boardMark(r, e, n, angle, nx, nz)
     if (skis) stance = tails(bindings, r, angle)
     if (!groomed) {
       const frame = { e, n, nx, nz, dx: cos(angle), ds: -sin(angle) }
@@ -184,6 +222,7 @@ export function track(b, index = 0, piste) {
     leg,
     gap = true
   return (scene, r, spread = 0.202) => {
+    if (!index && r.ride === 'board') boardPistes.set(r, piste)
     // On an open mountain s is northing. Use path length to space cuts,
     // and break the trail at each lift exit or change of rider.
     const station = r.travelled ?? r.s
@@ -231,10 +270,12 @@ export function track(b, index = 0, piste) {
           position.setXYZ(n, 0, -400, 0)
           continue
         }
-        const { x, y, s, light, nx, nz, groomed, loose } = row.points[j]
+        const { x, y, s, light, nx, nz, groomed, loose = 0 } = row.points[j]
         position.setXYZ(n, x, cap ? y + row.points[j].cap : y, -s)
         normal.setXYZ(n, nx, 1, nz)
-        if (carve) uv.setXY(n, loose ?? 0, row.cut ? -1 : 0)
+        // Negative U distinguishes a fresh scrape from ordinary patch UVs
+        // on the baked tracks in scenery and the strips used by crowds.
+        if (carve) uv.setXY(n, groomed ? -loose : loose, row.cut ? -1 : 0)
         if (groomed) pigment.setXYZW(n, light, light * 1.08, light * 1.19, 20)
         else if (row.cut) pigment.setXYZW(n, light * 0.74, light * 0.82, light * 0.93, 25)
         else pigment.setXYZW(n, light * 0.74, light * 0.89, light * 1.08, 25)
@@ -311,17 +352,21 @@ export function powder(random = Math.random, weather = 'sunny', night = false, d
     const packed = r.ride === 'sled' ? 0 : clamp((0.55 - depth) / 0.47)
     const shade = r.course.spray?.shade(r.s) ?? 0.26 + depth * 0.45
     const twilight = night || r.course.spray?.twilight
-    const force = clamp(
-      (r.ride === 'sled' ? 0.23 + 0.21 * r.tuck : 0.14) +
-        r.pressure * 0.6 +
-        abs(r.lean) * 0.77 +
-        abs(r.slip) * 0.048 +
-        r.impact +
-        Number(brake) * 0.58,
-    )
     if (!r.air && !r.rail && dt > 0 && dt < 0.2) {
-      // A hard brake still throws some crystals on a groomed run.
-      const loose = piste?.contains(r.x, r.s, r.course) ? 0.3 + 0.29 * force : 1
+      const groomed = piste?.contains(r.x, r.s, r.course)
+      const groomedBoard = groomed && r.ride === 'board' && !r.ice
+      // On firm snow a rolling edge sheds only a few grains. A sideways
+      // scrape or a landing breaks enough snow loose to form a cloud.
+      const scrape = groomedBoard ? clamp(boardSkid(r) + r.impact) : 1
+      const force = groomedBoard ? clamp(0.055 + 0.065 * r.pressure + 0.94 * scrape) : clamp(
+        (r.ride === 'sled' ? 0.23 + 0.21 * r.tuck : 0.14) +
+          r.pressure * 0.6 +
+          abs(r.lean) * 0.77 +
+          abs(r.slip) * 0.048 +
+          r.impact +
+          Number(brake) * 0.58,
+      )
+      const loose = groomedBoard ? 0.1 + 0.61 * force : groomed ? 0.3 + 0.29 * force : 1
       const count = Math.floor(
         (r.ice ? 0.12 : 1 + depth * 0.32) * dt * (385 + 2570 * force) * speed * density * loose + random(),
       )
@@ -331,7 +376,7 @@ export function powder(random = Math.random, weather = 'sunny', night = false, d
         // Dense grains roll along the surface. The loose plume peels
         // away from this low fan and disperses more slowly.
         const kind = random()
-        const cloud = kind < (r.ice ? 0.05 : 0.24 + depth * 0.18 - packed * 0.087)
+        const cloud = kind < (r.ice ? 0.05 : 0.24 + depth * 0.18 - packed * 0.087) * scrape
         const curl = cloud && kind < 0.14 - 0.057 * packed
         const side = random() < 0.5 ? 1 : -1
         const spray = r.pressure > 0.11 && !brake && random() < 0.956 ? -edge : side

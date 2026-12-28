@@ -5,7 +5,7 @@ import { grooming } from '@nbonamy/3d-engine-snow/grooming.js'
 import { relief } from '@nbonamy/3d-engine-snow/terrain.js'
 import { powder, stripVertices, track } from '@nbonamy/3d-engine-snow/spray.js'
 import { createRun } from '@nbonamy/3d-engine-snow/run.js'
-import { course, survey } from './fixtures.js'
+import { advance, course, mountain, survey } from './fixtures.js'
 
 // Put a straight, groomed stretch through the origin so grid shifts resample it.
 function straight() {
@@ -221,4 +221,68 @@ test('a loaded edge still sprays on corduroy, with less loose snow than on a sno
   const full = spray('snow')
   assert.ok(flakes.length > 0 && flakes.length < full.length * 0.75)
   assert.ok(flakes[0].vy < full[0].vy)
+})
+
+test('a board cuts a narrow line on either edge and sweeps a wide strip in a skid', () => {
+  for (const c of [survey(), mountain()]) {
+    const piste = grooming(c, 'sunny')
+    const b = createModelBuilder(64)
+    const trace = track(b, 0, piste)
+    const scene = { model: b.finish() }
+    const { position, pigment } = scene.model.geometry.attributes
+    function width(input) {
+      const r = createRun('freeride', c)
+      trace(scene, r)
+      for (let i = 0; i < 60; i++) {
+        const { x, s } = r
+        advance(r, input)
+        if (c.network) r.travelled += Math.hypot(r.x - x, r.s - s)
+      }
+      assert.ok(piste.contains(r.x, r.s, c))
+      trace(scene, r)
+      const yaw = r.heading + c.world(r.x, r.s).axis
+      const offsets = []
+      for (let i = stripVertices - 14; i < stripVertices; i++) {
+        const x = position.getX(i), z = position.getZ(i)
+        const h = position.getY(i) - c.ground(x, -z)
+        assert.equal(pigment.getW(i), 20)
+        assert.ok(h < 0.018)
+        if (h > 0) offsets.push(x * Math.cos(yaw) + z * Math.sin(yaw))
+      }
+      assert.ok(offsets.length >= 8)
+      assert.ok(offsets.every((x, i) => !i || x > offsets[i - 1]))
+      return offsets.at(-1) - offsets[0]
+    }
+    for (const turn of [-1, 0.5, 1]) {
+      const cut = width({ turn })
+      assert.ok(cut > 0.02 && cut < 0.09, `carve width ${cut}`)
+      assert.ok(width({ turn, drift: true }) > 0.35)
+    }
+    assert.ok(width({ brake: true }) > 0.35)
+  }
+})
+
+test('a loaded board edge flicks grains, and skidding or braking throws a plume on corduroy', () => {
+  for (const c of [survey(), mountain()]) {
+    const piste = grooming(c, 'fog')
+    function spray(input) {
+      const r = createRun('freeride', c)
+      let seed = 127
+      const emit = powder(() => (seed = seed * 16807 % 2147483647) / 2147483647, 'fog', false, 1, piste)
+      let particles
+      for (let i = 1; i <= 60; i++) {
+        advance(r, input)
+        if (i % 2 === 0) particles = emit(null, r, r.time, 1 / 60, !!input.brake)
+      }
+      return particles
+    }
+    for (const turn of [-1, 0.5, 1]) {
+      const clean = spray({ turn })
+      assert.ok(clean.length > 0 && clean.every(p => !p.textured))
+      for (const skid of [spray({ turn, drift: true }), spray({ brake: true })]) {
+        assert.ok(skid.length > 4 * clean.length)
+        assert.ok(skid.some(p => p.textured && p.opacity > 0))
+      }
+    }
+  }
 })

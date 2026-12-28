@@ -211,7 +211,7 @@ try {
         const rendering = snowRendering()
         Object.assign(rendering, { shadow: false, volumetrics: false, temporal: false })
         const { materials } = rendering
-        materials.surfaces.push(grooming({ stadium: true }, 'sunny').surface, { id: 28 })
+        materials.surfaces.push(grooming({ stadium: true }, 'sunny').surface, { id: 20 }, { id: 28 })
         if (landscape) materials.shader = { fragment: `
           bool shadeSurface(float id, vec3 p, vec3 n, vec3 v, vec3 tint, vec2 uv, out vec3 rgb) {
             if (id!=28.) return false;
@@ -233,6 +233,14 @@ try {
                 uv.setXY(i, position.getX(i) / 15.36, -position.getZ(i) / 38.4)
               b.emit(strip, id === 26 ? [2.58, 0.16, 0.022, id] : [1, 1, 1, id])
             }
+            // Same material on a baked track (ordinary UVs) and a live
+            // board skid (negative U). Only the latter should show grains.
+            for (const sign of [1, -1]) {
+              const strip = new PlaneGeometry(3, 10).rotateX(-Math.PI / 2).translate(10 - 1.5 * sign, 0, 0)
+              const { uv } = strip.attributes
+              for (let i = 0; i < uv.count; i++) uv.setX(i, sign * uv.getX(i))
+              b.emit(strip, [0.55, 0.59, 0.65, 20])
+            }
             return b.finish()
           },
           aperture: 0,
@@ -253,6 +261,7 @@ try {
           return read(scene)
         }
         const pixels = await capture(0, 7.6, 0.001, 0)
+        const marks = !day && !landscape && await capture(10, 7.6, 0.001, 0)
         if (day && mode === 'basic') {
           // Keep the framing fixed beyond the join to the distant landscape.
           scene.camera.far = 320
@@ -265,7 +274,7 @@ try {
         scene.camera.fov = 55
         scene.camera.up.set(0.08, 1, 0)
         const downhill = await capture(-26, 1.7, 3, -10)
-        return { mode: scene.mode, pixels, downhill }
+        return { mode: scene.mode, pixels, downhill, marks }
       }
       // The visor should reflect a bright snow field below a darker sky.
       // Frame the actual helmet in its animated pose, clear of the probe.
@@ -331,15 +340,16 @@ try {
       const lens = await visor()
       const reduced = lens.mode === 'hdr' && await visor(false)
       engine.dispose()
-      function band(mid, frame = worn) {
+      function band(mid, frame = worn, key = 'pixels') {
+        const pixels = frame[key]
         let changed = 0, red = 0, count = 0
         const rgb = [0, 0, 0]
         for (let y = 16; y < size - 16; y++) {
           for (let x = mid - 32; x < mid + 32; x++) {
             const i = 4 * (y * size + x)
-            if (Math.abs(stock.pixels[i] - frame.pixels[i]) > 3) changed++
-            if (frame.pixels[i] > 1.5 * frame.pixels[i + 1]) red++
-            for (let c = 0; c < 3; c++) rgb[c] += frame.pixels[i + c]
+            if (Math.abs(stock[key][i] - pixels[i]) > 3) changed++
+            if (pixels[i] > 1.5 * pixels[i + 1]) red++
+            for (let c = 0; c < 3; c++) rgb[c] += pixels[i + c]
             count++
           }
         }
@@ -356,6 +366,8 @@ try {
         original, clear, fresh, shadow, lens, reduced,
         snow: band(43).changed,
         track: band(128).changed,
+        baked: band(64, worn, 'marks').changed,
+        skid: band(192, worn, 'marks').changed,
         landscape: band(213, custom).red,
         customSnow: band(43, custom).changed,
         snowRGB: [band(43, sunny).rgb, band(43, lit).rgb],
@@ -387,6 +399,8 @@ try {
     assert.ok(result.snow > 0.15, 'grooming still looks uniformly combed')
     assert.ok(result.snow < 0.9, 'the entire groomed surface was replaced')
     assert.ok(result.track < 0.01, 'track texture or relief changed')
+    assert.ok(result.baked < 0.01, 'a baked track picked up board spray texture')
+    assert.ok(result.skid > 0.15, 'the skid has no scraped snow texture')
     assert.ok(result.landscape > 0.99, 'the custom landscape shader was lost')
     assert.ok(Math.abs(result.snow - result.customSnow) < 0.01, 'a custom shader changed the grooming')
     assert.equal(result.black, 0, 'black pixels on the slope')

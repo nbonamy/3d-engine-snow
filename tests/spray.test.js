@@ -5,6 +5,7 @@ import { Matrix4 } from 'three'
 import { surfacePlan } from '@nbonamy/3d/engine/render/mapped.js'
 import { mountain, start, survey } from './fixtures.js'
 import { followCamera } from '@nbonamy/3d-engine-snow/camera.js'
+import { grooming } from '@nbonamy/3d-engine-snow/grooming.js'
 import { rider } from '@nbonamy/3d-engine-snow/rider.js'
 import { skier } from '@nbonamy/3d-engine-snow/skier.js'
 import { powder, stripVertices, track } from '@nbonamy/3d-engine-snow/spray.js'
@@ -141,11 +142,11 @@ test('two riders cut separate strips of snow without touching the terrain', () =
   assert.ok(position.getX(position.count / 2 - 1) < -0.55)
 })
 
-function carve(course, ride) {
+function carve(course, ride, piste) {
   const b = createModelBuilder(64)
   const world = { rendering: snowRendering({ ride, texturedTracks: !course.network }), textures: { snow: 'snow' } }
   applyWeather(world)
-  const trace = track(b)
+  const trace = track(b, 0, piste)
   const scene = { model: b.finish(), uniforms: surfacePlan(world.rendering).uniforms }
   const r = { ...start('freeride', ride), course, x: 0, heading: 0, board: 0 }
   if (course.network) r.heading = r.board = Math.PI
@@ -170,6 +171,30 @@ function carve(course, ride) {
     },
   }
 }
+
+test('a skid scrapes corduroy and cuts the same trench as fresh snow past the shoulder', () => {
+  for (const c of [survey(), mountain()]) {
+    const piste = grooming(c, 'sunny')
+    const run = carve(c, 'board', piste)
+    const untracked = carve(c, 'board')
+    const { uv } = run.scene.model.geometry.attributes
+    const sample = stripVertices - 8
+    const skid = { slip: 12, pressure: 1, drift: 1, lean: 1, board: c.network ? Math.PI + 0.8 : 0.8 }
+    run.move(1, { slip: 4, pressure: 1, lean: 1 })
+    assert.ok(uv.getX(sample) === 0)
+    run.move(2, skid)
+    assert.ok(uv.getX(sample) < 0 && uv.getY(sample) === 0)
+    for (let i = 3; i <= 5; i++) {
+      run.move(i, { ...skid, x: 12 })
+      untracked.move(i, { ...skid, x: 12 })
+    }
+    assert.ok(uv.getX(sample) > 0 && uv.getY(sample) === -1)
+    // Compare both walls and the floor, excluding the random chips on the rims.
+    assert.deepEqual(run.row(1).slice(3, -3), untracked.row(1).slice(3, -3))
+    run.move(6, { x: 0, drift: 0, slip: 0 })
+    assert.ok(uv.getX(sample) === 0 && uv.getY(sample) === 0)
+  }
+})
 
 test('the oldest groove stays capped when the strip switches to plain tracks', () => {
   const { move, row, scene } = carve(mountain(), 'skis')

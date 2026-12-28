@@ -55,14 +55,14 @@ fn finishSurface(v: Vertex, n: vec3f, base: Surface) -> Surface {
     ${powderSurface(weather, clear)}
     s.n = relief(v.p, n, u.snowParams.y * height);
     ${cuts ? 'if (cutSnow(v.p)) { discard; }' : ''}
-  }${lens}${cuts ? trackSurface(track, reuseMap) : ''}
+  }${lens}${cuts ? trackSurface(track, reuseMap, groom) : ''}
   ${groom ? 'if (v.kind == 21u) { s = groomSnow(v, n, s); }' : ''}${cloth}
   return s;
 }`
   return hooks
 }
 
-function trackSurface(track, reuseMap) {
+function trackSurface(track, reuseMap, groom) {
   const texture = reuseMap ? /* wgsl */ `
   if (v.kind == 25u) {
     let texel = textureSample(snowMap, snowMapSampler, v.p.xz / ${track.tileSize ?? 1}).rgb;
@@ -70,9 +70,10 @@ function trackSurface(track, reuseMap) {
     s.n = relief(v.p, s.n, ${track.relief ?? 0} * dot(texel, vec3f(.2126,.7152,.0722)));
   }` : ''
   return /* wgsl */ `${texture}
-  if (v.kind == 25u) {
+  let scraped = ${groom ? 'v.kind == 20u && v.uv.x < 0.' : 'false'};
+  if (v.kind == 25u || scraped) {
     let fresh = abs(v.uv.y + 1.) < .001;
-    let loose = select(0., v.uv.x, fresh);
+    let loose = select(select(0., v.uv.x, fresh), -v.uv.x, scraped);
     let lump = noise(v.p.xz * 15.) - .5;
     let chip = noise(v.p.xz * 37.) - .5;
     s.n = relief(v.p, s.n, loose * (.018 * lump + .005 * chip));

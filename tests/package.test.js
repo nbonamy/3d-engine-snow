@@ -19,7 +19,7 @@ test('the tarball exposes only the documented modules and resolves both peers fr
   const [pack] = JSON.parse(execFileSync('npm', ['pack', '--json', '--pack-destination', dir]))
   const manifest = JSON.parse(readFileSync('package.json', 'utf8'))
   const files = Object.values(manifest.exports).map(file => file.slice(2))
-  const internal = ['alpine', 'boots', 'cuts', 'helmet', 'snow-wgsl', 'suit']
+  const internal = ['alpine', 'board-contact', 'boots', 'cuts', 'helmet', 'snow-wgsl', 'suit']
   assert.deepEqual(pack.files.map(f => f.path).sort(),
     [...files, ...internal.map(name => 'src/' + name + '.js'), 'API.md', 'README.md', 'package.json'].sort())
 

@@ -1,3 +1,5 @@
+import { boardPistes, boardSkid } from './board-contact.js'
+
 // Filtered noise for air, edges and the low thump of a landing.
 export function sound() {
   let lastMove = -1,
@@ -87,7 +89,13 @@ export function sound() {
     if (r.ride === 'sled') motor(brake ? 0 : r.tuck, speed, r.air)
     // Slip peaks just as the tail breaks loose. Sweep down to a soft
     // low-frequency rush as the edge catches and the plume settles.
-    const skid = Math.min(1, Math.abs(r.slip) / 7)
+    const groomed = r.ride === 'board' && !r.air && !r.rail && !r.ice &&
+      boardPistes.get(r)?.contains(r.x, r.s, r.course)
+    const skid = groomed ? boardSkid(r) : Math.min(1, Math.abs(r.slip) / 7)
+    // Keep a soft running edge between skids. Wind and the landing thump
+    // stay independent of the scrape, including across the piste boundary.
+    const contact = groomed ? Math.min(1, r.speed / 4, 0.12 + 0.88 * skid + r.impact) : 1
+    const sliding = speed * contact
     const throwSnow =
       r.air || r.rail ? 0 : Math.min(1, pressure * 0.55 + skid * 0.63 + Math.abs(r.lean) * 0.38)
     const box = r.rail && r.course.rails[r.rail - 1].kind === 'box'
@@ -102,13 +110,13 @@ export function sound() {
     // Fine chatter over compressed patches breaks up the steady hiss.
     const texture = 0.76 + 0.13 * Math.sin(r.s * 1.22) + 0.12 * Math.sin(r.s * 2.83) + 0.19 * Math.random()
     crust(
-      r.air ? 0 : (r.rail ? 0.3 + r.slide * 0.16 : r.ice ? 0.4 : 0.105 + 0.27 * throwSnow) * texture * speed,
+      r.air ? 0 : (r.rail ? 0.3 + r.slide * 0.16 : r.ice ? 0.4 : 0.105 + 0.27 * throwSnow) * texture * sliding,
       r.rail ? (box ? 450 : 1510) + speed * 780 : r.ice ? 4300 : 2450 + texture * 720,
     )
-    rumble(r.air ? 0 : (0.41 + throwSnow * 0.76) * speed * texture, 115 + skid * 93)
+    rumble(r.air ? 0 : (0.41 + throwSnow * 0.76) * sliding * texture, 115 + skid * 93)
 
-    sweep(throwSnow * (r.ice ? 0.26 : 1.03) * Math.sqrt(speed), 270 + skid * 590 + speed * 130)
-    hiss(throwSnow * (r.ice ? 0.075 : 0.034), 3600 - skid * 2000)
+    sweep(contact * throwSnow * (r.ice ? 0.26 : 1.03) * Math.sqrt(speed), 270 + skid * 590 + speed * 130)
+    hiss(contact * throwSnow * (r.ice ? 0.075 : 0.034), 3600 - skid * 2000)
 
     // Let the snow carry the sharp edge change. Wind builds with the glide.
     const airflow = (speed + Math.sqrt(speed)) * 0.5
@@ -117,7 +125,7 @@ export function sound() {
       220 + airflow * 235 + r.boost * 100 + Math.sin(r.time * 5) * 25,
     )
     edge(
-      r.air ? 0 : (r.rail ? 0.47 * texture : 0.22 + 0.19 * pressure) * speed,
+      r.air ? 0 : (r.rail ? 0.47 * texture : 0.22 + 0.19 * pressure) * sliding,
       r.rail
         ? (box ? 270 : 650) * (1 + r.slide * 0.25)
         : r.ice

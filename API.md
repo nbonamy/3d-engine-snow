@@ -221,10 +221,14 @@ still come from the course.
 
 On groomed runs, `applyWeather` adds old ski cuts, wider board turns and
 patches of loose snow to the ridges. They stay fixed in world space and
-share the powder texture with the terrain. The marks are visual only.
-`piste.contains` still determines where live tracks and spray change, and
-fresh snowfall covers the grooming. Set any custom landscape shader before
-`applyWeather` so both finishes run together.
+share the powder texture with the terrain. Set any custom landscape shader
+before `applyWeather` so both finishes run together.
+
+On corduroy, a snowboard carving on edge leaves a thin line and a soft hiss.
+As the tail slides or the rider brakes, the mark widens, the edge scrapes
+and snow sprays out. Tracks, spray and sound follow `piste.contains`.
+Off piste and during snowfall, the board cuts through powder. These effects
+leave handling unchanged.
 
 For bright, sunny pistes, set `lighting.sun`, `sunlight` and `skyTint` before
 calling `applyWeather`. It balances sunlight and sky fill, limits glare on
@@ -286,8 +290,10 @@ key resets camera smoothing, as do restarts, a new leg or decreasing progress.
 ## Audio and builds
 
 `audio.js` exports `sound()`. Call `wake()` from a user gesture, then
-`update(r, brake, gate)` during play. Use `silence()` when pausing, `mute()`
-to toggle output and `serve()` for the service chime.
+`update(r, brake, gate)` during play. Draw the player's track once at the
+start and pass the same run object to `update`. This lets audio sample the
+current piste surface even when it runs before the next draw. Use `silence()`
+when pausing, `mute()` to toggle output and `serve()` for the service chime.
 
 `vite.js` is an optional Node-only entry point. Register the plugin in the
 game's Vite configuration to deduplicate both peers.
