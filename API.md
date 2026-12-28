@@ -206,6 +206,11 @@ before loading the world. Weather is `sunny`, `snow` or `fog`. The optional
 daylight tint leaves the night palette intact. Reserve extra sprite capacity
 for crowds after weather is applied.
 
+The visor uses material 19 and reflects the existing HDR environment. Basic
+mode approximates the sky and snow on the lens. To use that cheaper finish
+in HDR, set `world.rendering.environmentReflections = false` before
+`applyWeather`. This disables the environment map for the whole scene.
+
 Supply `world.textures.snow` for powder. The same map gives sunny slopes
 wind ripples and glints, and falling snow a smoother, softer surface.
 In HDR, set `lighting.shadowRadius` and `rendering.shadow.size` so powder

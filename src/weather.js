@@ -22,7 +22,7 @@ export function snowRendering({ ride = 'board', texturedTracks = true } = {}) {
     flatMaterial: 'last',
     sections: { nonCasters: [20, 25] },
     materials: {
-      types: { led: 29, cutout: 22, snow: 23, ice: 24, cliff: 31 },
+      types: { metallicPaint: 19, led: 29, cutout: 22, snow: 23, ice: 24, cliff: 31 },
       surfaces: [
         { id: 26, texture: 'nylon', roughness: 0.72, relief: 0.0035 },
         // The track mesh carries its own relief on sampler-limited scenes.
@@ -195,9 +195,28 @@ function configureSnow(world, weather, night, multiplayer) {
     diffuse*=1.+loose*(.47*lump+.25*chip);
   }`
 
+  // Mirror the existing sky probe in the visor. The interference coating
+  // shifts from blue to silver as the lens turns away from the viewer.
+  const visor = materials.types.metallicPaint === 19
+  const lens = visor ? `
+  if (kind==MAT_METALLICPAINT) {
+    vec3 eye=normalize(cameraPosition-P);
+    float glancing=1.-clamp(dot(n,eye),0.,1.);
+    f0=mix(vec3(.007,.15,.87),vec3(.42,.64,.97),glancing*glancing);
+    diffuse*=.095;
+    rough=.09;
+    #if !defined(SURFACE_HDR) || defined(NO_ENVIRONMENT_REFLECTIONS)
+      // Without a reflection map, match the sky and snow hemispheres.
+      float elevation=reflect(-eye,n).y;
+      float ground=1.-smoothstep(-.06,.08,elevation);
+      emitted+=skyTint*f0*(.18+.8*ground+.38*glancing);
+    #endif
+  }` : ''
+
   // A GLSL-only game shader must still trigger the renderer's WebGL fallback.
   const hooks = world.textures?.snow && snowHooks({
-    id: materials.types.snow, weather, clear, cuts, track, reuseMap, groom, nylon: daylight?.nylon, bias,
+    id: materials.types.snow, weather, clear, cuts, track, reuseMap, groom, nylon: daylight?.nylon, bias, visor,
+    probe: world.rendering.environmentReflections !== false,
   })
   materials.shader = {
     ...shader,
@@ -220,7 +239,7 @@ void powderSnow(inout vec3 n, inout vec3 diffuse, inout vec3 f0, inout float rou
 void snowFinish(vec2 uv, float kind, inout vec3 n, inout vec3 diffuse, inout vec3 f0,
                 inout float rough, inout float reflection, inout bool coated, inout vec3 emitted) {
   if (kind==MAT_SNOW) powderSnow(n,diffuse,f0,rough);
-  else finishMaterial(uv,kind,n,diffuse,f0,rough,reflection,coated,emitted);${trackDetail}
+  else finishMaterial(uv,kind,n,diffuse,f0,rough,reflection,coated,emitted);${lens}${trackDetail}
   ${groom ? 'if (kind==21.) groomSnow(n,diffuse,rough);' : ''}${daylight?.fragment ?? ''}
 }
 #define finishMaterial snowFinish

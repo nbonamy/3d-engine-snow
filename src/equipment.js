@@ -1,4 +1,5 @@
 import { ExtrudeGeometry, Matrix4, Shape, Vector2 } from 'three'
+import { skiBoot, binding } from './boots.js'
 
 // Local axes for both pairs of runners: nose toward -Z, centre underfoot.
 const charcoal = [0.015, 0.023, 0.039, 8]
@@ -31,20 +32,10 @@ function runner(b, width, length, curve, color, thickness = () => 0.031) {
     b.patch(10, 4, (u, v) => surface(u, t + 0.026 * v + 0.014 * u, 1, 0.002), ivory)
 }
 
-function boot(b) {
-  b.round(0, 0.098, -0.035, 0.133, 0.125, 0.318, 0.04, charcoal)
-  b.round(0, 0.18, 0.018, 0.14, 0.238, 0.162, 0.04, rubber, [-0.14, 0, 0])
-  for (const y of [0.137, 0.196, 0.248]) b.round(0, y, -0.007, 0.152, 0.025, 0.175, 0.012, alloy)
-}
-
-export function ski(b) {
+export function ski(b, side = 1) {
   runner(b, 0.072, 0.91, 0.09, enamel, (z) => 0.018 - 0.012 * z ** 2)
-  b.round(0, 0.026, -0.035, 0.108, 0.02, 0.432, 0.006, rubber)
-  for (const z of [-0.21, 0.154]) {
-    b.round(0, 0.068, z, 0.105, 0.083, 0.101, 0.02, rubber)
-    b.box(0, 0.1, z, 0.088, 0.025, 0.073, flame)
-  }
-  boot(b)
+  binding(b)
+  skiBoot(b, side === -1 ? -1 : 1)
 }
 
 // Pivot at the glove. The downhill basket trails the hand.
@@ -188,7 +179,7 @@ function snowFlap(b) {
     }
     for (const x of [0.07, 0.18]) b.cyl(k * x, -0.018, 0.023, 0.01, 0.009, alloy, 0.01, [PI / 2, 0, 0], 6)
   }
-  // Twin summit badge, matching the rider's pack and the start screen.
+  // Twin summit badge, matching the rider's jacket and the start screen.
   const badge = [
     [0, 23],
     [14, 2],
@@ -325,7 +316,7 @@ export function snowmobile(b) {
   for (const k of [-1, 1]) {
     b.round(k * 0.3, 0.314, 0.087, 0.195, 0.054, 0.896, 0.022, charcoal)
     for (let i = 0; i < 9; i++) b.box(k * 0.3, 0.346, i * 0.081 - 0.28, 0.194, 0.014, 0.026, alloy)
-    b.group(k * 0.284, 0.32, 0.035, 0, () => boot(b))
+    b.group(k * 0.284, 0.32, 0.035, 0, () => skiBoot(b, k))
     // Wishbones and sprung damper on each steerable spindle.
     for (const z of [-0.41, -0.98]) b.rod([k * 0.218, 0.35, z], [k * 0.475, 0.15, -0.82], 0.022, alloy)
     b.rod([k * 0.24, 0.65, -0.79], [k * 0.475, 0.15, -0.82], 0.042, rubber)

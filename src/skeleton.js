@@ -156,9 +156,9 @@ export function bindSuit(rig, palette, { bib, coat, helmet, continuousLimb }) {
     pieces.push(geometry.applyMatrix4(rig.bone(name).matrixWorld))
   }
   piece('pelvis', bib)
-  piece('chest', coat, (x, y, z) => {
-    // Keep the pack on the chest while the jacket hem follows the hip belt.
-    const t = clamp((0.235 - y) * 5) * clamp((0.19 - z) * 22)
+  piece('chest', coat, (x, y) => {
+    // The whole hem follows the pelvis as the rider tucks.
+    const t = clamp((0.235 - y) * 5)
     return t ? { pelvis: t, chest: 1 - t } : 'chest'
   })
   piece('head', helmet)

@@ -20,7 +20,7 @@ fn atmosphere(d: vec3f, air: vec3f) -> vec3f {
 }`
 }
 
-export function snowHooks({ id, weather, clear, cuts, track, reuseMap, groom, nylon, bias }) {
+export function snowHooks({ id, weather, clear, cuts, track, reuseMap, groom, nylon, bias, visor, probe }) {
   const hooks = {}
   if (bias) hooks.wgslShadow = /* wgsl */ `
 fn shadowPoint(v: Vertex, axis: vec3f) -> vec3f {
@@ -28,6 +28,17 @@ fn shadowPoint(v: Vertex, axis: vec3f) -> vec3f {
   let cosine = clamp(dot(axis, u.sun), 0., 1.);
   return v.p + u.sun * (${bias} * (1. - cosine * cosine) / max(cosine, .33));
 }`
+  const lens = visor ? /* wgsl */ `
+  if (v.kind == 19u) {
+    let eye = normalize(u.cameraPosition - v.p);
+    let glancing = 1. - clamp(dot(s.n, eye), 0., 1.);
+    s.f0 = mix(vec3f(.007,.15,.87), vec3f(.42,.64,.97), glancing * glancing);
+    s.diffuse *= .095;
+    s.rough = .09;${probe ? '' : `
+    let elevation = reflect(-eye, s.n).y;
+    let ground = 1. - smoothstep(-.06, .08, elevation);
+    s.emission += u.skyTint * s.f0 * (.18 + .8 * ground + .38 * glancing);`}
+  }` : ''
   const cloth = nylon ? /* wgsl */ `
   if (v.kind == 26u) {
     let sunward = max(0., dot(s.n, u.sun));
@@ -44,7 +55,7 @@ fn finishSurface(v: Vertex, n: vec3f, base: Surface) -> Surface {
     ${powderSurface(weather, clear)}
     s.n = relief(v.p, n, u.snowParams.y * height);
     ${cuts ? 'if (cutSnow(v.p)) { discard; }' : ''}
-  }${cuts ? trackSurface(track, reuseMap) : ''}
+  }${lens}${cuts ? trackSurface(track, reuseMap) : ''}
   ${groom ? 'if (v.kind == 21u) { s = groomSnow(v, n, s); }' : ''}${cloth}
   return s;
 }`

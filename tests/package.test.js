@@ -19,9 +19,9 @@ test('the tarball exposes only the documented modules and resolves both peers fr
   const [pack] = JSON.parse(execFileSync('npm', ['pack', '--json', '--pack-destination', dir]))
   const manifest = JSON.parse(readFileSync('package.json', 'utf8'))
   const files = Object.values(manifest.exports).map(file => file.slice(2))
+  const internal = ['alpine', 'boots', 'cuts', 'helmet', 'snow-wgsl', 'suit']
   assert.deepEqual(pack.files.map(f => f.path).sort(),
-    [...files, 'src/alpine.js', 'src/cuts.js', 'src/snow-wgsl.js',
-      'API.md', 'README.md', 'package.json'].sort())
+    [...files, ...internal.map(name => 'src/' + name + '.js'), 'API.md', 'README.md', 'package.json'].sort())
 
   // Install the actual tarball offline. The test game supplies the same two
   // peers as this checkout and has its own package scope for ESM resolution.
@@ -49,7 +49,7 @@ test('the tarball exposes only the documented modules and resolves both peers fr
     }
   }
   assert.throws(() => game.resolve(manifest.name + '/src/run.js'), { code: 'ERR_PACKAGE_PATH_NOT_EXPORTED' })
-  for (const name of ['alpine', 'cuts', 'snow-wgsl']) {
+  for (const name of internal) {
     assert.throws(() => game.resolve(manifest.name + '/' + name + '.js'), { code: 'ERR_PACKAGE_PATH_NOT_EXPORTED' })
   }
 })

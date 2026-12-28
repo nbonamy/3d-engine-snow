@@ -267,6 +267,58 @@ try {
         const downhill = await capture(-26, 1.7, 3, -10)
         return { mode: scene.mode, pixels, downhill }
       }
+      // The visor should reflect a bright snow field below a darker sky.
+      // Frame the actual helmet in its animated pose, clear of the probe.
+      async function visor(environmentReflections = true) {
+        const { rider } = await import('@nbonamy/3d-engine-snow/rider.js')
+        const { createRun } = await import('@nbonamy/3d-engine-snow/run.js')
+        const rendering = snowRendering({ ride: 'skis' })
+        Object.assign(rendering, { shadow: false, volumetrics: false, temporal: false, environmentReflections })
+        let player, head
+        const world = {
+          build() {
+            const b = createModelBuilder(64)
+            const register = b.skinned
+            b.skinned = mesh => {
+              head = mesh.skeleton.getBoneByName('head')
+              register(mesh)
+            }
+            player = rider(b, 'skis')
+            b.emit(new PlaneGeometry(120, 120).rotateX(-Math.PI / 2), [1, 1, 1, 23])
+            return b.finish()
+          },
+          aperture: 0,
+          environment: { resolution: 32, center: [0, 2, 0], exclude: 1.65 },
+          sky: 'vec3 atmosphere(vec3 d) { return vec3(.09,.15,.25); }',
+          skyWGSL: 'fn atmosphere(d: vec3f, air: vec3f) -> vec3f { return vec3f(.09,.15,.25); }',
+          lighting: { sun: [0.8, 0.6, 0], sunlight: [3, 2.2, 1.6], ambient: 0.45 },
+          textures: { snow: powder, nylon: stripes, cutout: stripes },
+          rendering,
+        }
+        applyWeather(world)
+        const scene = await engine.load(world)
+        scene.resize(size, size, 1)
+        player.animate(scene, createRun('freeride', { height: () => 0, launch: 16 }, 'skis'), 0)
+        scene.model.skinning.update()
+        const c = scene.camera
+        const center = head.getWorldPosition(c.position.clone())
+        center.y += 0.025
+        c.position.copy(center)
+        c.position.z -= 0.6
+        c.lookAt(center)
+        c.fov = 33
+        c.updateProjectionMatrix()
+        await read(scene)
+        const pixels = await read(scene)
+        const blue = []
+        for (let y = 90; y < 166; y++) for (let x = 56; x < 200; x++) {
+          const i = 4 * (y * size + x)
+          if (pixels[i + 2] > pixels[i] + 45) blue.push(pixels[i + 1])
+        }
+        blue.sort((a, b) => a - b)
+        return { mode: scene.mode, area: blue.length, range: blue[Math.floor(blue.length * .9)] - blue[Math.floor(blue.length * .1)] }
+      }
+
       const stock = await render(false)
       const worn = await render(true)
       const custom = await render(true, { landscape: true })
@@ -276,6 +328,8 @@ try {
       const clear = await field('sunny')
       const fresh = await field('snow')
       const shadow = clear.mode === 'hdr' && await field('sunny', true)
+      const lens = await visor()
+      const reduced = lens.mode === 'hdr' && await visor(false)
       engine.dispose()
       function band(mid, frame = worn) {
         let changed = 0, red = 0, count = 0
@@ -299,7 +353,7 @@ try {
       return {
         backend,
         modes: [stock.mode, worn.mode, custom.mode, sunny.mode, lit.mode, original.mode, clear.mode, fresh.mode],
-        original, clear, fresh, shadow,
+        original, clear, fresh, shadow, lens, reduced,
         snow: band(43).changed,
         track: band(128).changed,
         landscape: band(213, custom).red,
@@ -314,6 +368,11 @@ try {
     assert.deepEqual(errors, [])
     const expected = mode === 'auto' ? 'hdr' : 'basic'
     assert.ok(result.modes.every(m => m === expected), 'unexpected renderer fallback')
+    for (const lens of [result.lens, result.reduced].filter(Boolean)) {
+      assert.equal(lens.mode, expected)
+      assert.ok(lens.area > 2000, 'blue visor missing from the animated skier')
+      assert.ok(lens.range > 40, 'visor lost its reflective contrast')
+    }
     assert.equal(result.clear.empty.holes, 0, 'terrain triangles lost their shared last-corner material')
     assert.ok(result.clear.variation < result.original.variation * 0.6, 'unbroken snow is still clumpy')
     assert.ok(result.fresh.variation > 0 && result.fresh.variation < result.clear.variation * 0.8,

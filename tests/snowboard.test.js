@@ -124,7 +124,7 @@ test('the board follows the commanded spin angle, and the back hand reaches the 
   assert.ok(spin.limbs[1].hand.distanceTo(point(spin.base, 0.13, 0.04, 0.16)) < 0.035)
 })
 
-test('a tucked snowboarder brings both gloves together behind the pack in either stance', () => {
+test('a tucked snowboarder brings both gloves together behind the back in either stance', () => {
   for (const backwards of [false, true]) {
     const r = flat(backwards)
     const draw = snowboarder()
