@@ -4,6 +4,7 @@ import { canPop, landingSoon } from './run.js'
 // One input state per local player. The game owns menus and the current rider.
 export function rideControls({ rider, active }) {
   const keys = new Set()
+  let steeringCanvas
   let preload, pointer, spinFinger, jumpFinger, grabFinger, soloShift
   let groundSpin = 0, groundFlip = 0
   let jump = false, switchStance = false
@@ -103,6 +104,18 @@ export function rideControls({ rider, active }) {
       if (grabFinger === e.pointerId) grabFinger = null
     }
 
+    bindCanvas(canvas, start)
+    return (next) => bindCanvas(next, start)
+  }
+
+  // A removed canvas can miss lostpointercapture during a renderer change.
+  // The keyboard, button captures and jump preload belong to the same ride.
+  function bindCanvas(canvas, start) {
+    if (steeringCanvas && steeringCanvas !== canvas) {
+      steeringCanvas.onpointerdown = steeringCanvas.onpointermove = steeringCanvas.onlostpointercapture = null
+      pointer = null
+    }
+    steeringCanvas = canvas
     canvas.onpointerdown = (e) => {
       if (pointer) return
       if (!active()) start()

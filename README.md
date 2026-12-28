@@ -4,7 +4,9 @@ Shared skiing, snowboarding and snowmobile simulation for [Alpenglow](https://gi
 and Serre Che. Both games use the same [riding controls](API.md#read-riding-controls),
 handling, rider rigs, audio, [Follow, Wide and First person cameras](API.md#riding-cameras),
 tracks, weather and snow surfaces on top of [3D](https://github.com/nbonamy/3d).
-Games supply the terrain data, assets, rules and interface.
+The [snow renderer](API.md#load-a-snow-world) prefers WebGPU for HDR and
+keeps WebGL2 for Basic mode and fallback. Games supply the terrain data,
+assets, rules and interface.
 
 ## Develop the engine
 
@@ -22,6 +24,17 @@ Chromium once with `npx playwright install chromium`, then run
 `npm run test:render`. The browser test renders a small slope locally and
 checks daylight, worn grooming, powder in sun and snowfall, recessed tracks
 and custom scenery.
+
+To test native HDR with a WebGPU-capable renderer checkout, run these checks
+on a machine with a WebGPU adapter. They also force device loss mid-drag,
+compare captures and exercise the WebGL2 fallback. Use `--engine` to select
+the renderer for these checks without changing the saved dependency.
+
+```sh
+npx playwright install chromium webkit
+npm run test:render -- --engine=../3d --webgpu
+npm run test:render -- --engine=../3d --webgpu --webkit
+```
 
 The development install pins the same renderer revision as the games. The package
 uses the consuming game's `@nbonamy/3d` and `three@0.187.0` as peers. It is

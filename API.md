@@ -64,7 +64,7 @@ current rider through restarts. The game handles menus, shortcuts and focus.
 import { rideControls } from '@nbonamy/3d-engine-snow/controls.js'
 
 const controls = rideControls({ rider: () => r, active: () => state === 'riding' })
-controls.bindTouch({ canvas, jump, grab, spin, start }) // Omit this call for keyboard-only play
+const onCanvasChange = controls.bindTouch({ canvas, jump, grab, spin, start })
 
 function step() {
   const input = controls.read()
@@ -80,8 +80,11 @@ pointer presses and non-repeating key presses before handling shortcuts.
 Call `clear()` on pause, loss of focus or rider replacement.
 
 For touch, supply the canvas, three buttons and a `start` callback for taps on
-the inactive canvas. Read once per simulation tick, including each tick in
-a multiplayer batch. `afterTick()` consumes jump and stance taps.
+the inactive canvas. Pass the returned callback to `createSnowEngine`. It
+moves steering to a replacement canvas and ends the old drag. Held keys,
+button touches and jump preload survive. Omit `bindTouch` for keyboard-only
+play. Read once per simulation tick, including each tick in a multiplayer
+batch. `afterTick()` consumes jump and stance taps.
 
 - Space or the touch jump button tucks through a landing. Up or W can start
   a flip in the air. When `landingSoon(r)` predicts contact within 0.32 s,
@@ -128,7 +131,7 @@ Keep the same grooming object for terrain, tracks and spray.
 | Entry point | Public exports |
 | --- | --- |
 | `grooming.js` | `grooming(course, weather)` returns the corduroy surface and coverage queries, or null in fresh snow or on ungroomed courses |
-| `terrain.js` | `relief(builder, course, tracks, piste)`, `terrainEnd(tracks, terrain)`, `alpineSky(sun, clear)` |
+| `terrain.js` | `relief(builder, course, tracks, piste)`, `terrainEnd(tracks, terrain)`, `alpineSky(sun, clear)`, `alpineSkyWGSL(sun, clear)`, `panoramaSky(plate)`, `mountainFaces(materials, options)` |
 | `spray.js` | `track(builder, index, piste)`, `stripVertices`, `stripIndices`, `plume()`, `powder(random, weather, night, density, piste)` |
 | `rider.js` | `rider(builder, ride, rival)` returns `animate` and `ghostParts` |
 | `skier.js`, `snowboard.js` | `skier`, `snowboarder` |
@@ -136,7 +139,49 @@ Keep the same grooming object for terrain, tracks and spray.
 | `rig.js` | `v`, `pose`, `segment`, `hinge`, `edgeMotion`, `fitLegs`, `rigidJoints`, `upperArm`, `forearm`, `legSegment` |
 | `skeleton.js` | `riderSkeleton`, `bindSuit`, `replaySuit` |
 | `camera.js` | `followCamera({ course, ride, multiplayer, gradeFactor, clearValley })`, `cameraModes`, `nextCameraMode(mode)` |
-| `weather.js` | `snowRendering({ ride, texturedTracks })`, `applyWeather(world, options)` |
+| `weather.js` | `createSnowEngine(canvas, options)`, `snowRendering({ ride, texturedTracks })`, `applyWeather(world, options)` |
+
+## Load a snow world
+
+```js
+import { createSnowEngine, snowRendering, applyWeather } from '@nbonamy/3d-engine-snow/weather.js'
+import { alpineSky, alpineSkyWGSL } from '@nbonamy/3d-engine-snow/terrain.js'
+
+const engine = createSnowEngine(canvas, { resolutionKey, onCanvasChange })
+const world = {
+  build, lighting, textures,
+  sky: alpineSky(terrain.sun, clearValley),
+  skyWGSL: alpineSkyWGSL(terrain.sun, clearValley),
+  rendering: { ...snowRendering({ ride }), ...viewSettings },
+}
+applyWeather(world, { weather, night, multiplayer })
+const scene = await engine.load(world)
+scene.resize(innerWidth, innerHeight)
+```
+
+`createSnowEngine` returns the shared `@nbonamy/3d` engine. HDR requests
+WebGPU when available. Use `?webgl2` for a comparison or `?basic` for
+Basic mode on WebGL2. `scene.backend` reports the active renderer, while
+`scene.mode` reports quality. After a device loss the engine can replace
+the canvas and continue on WebGL2. For photos, call `scene.renderCapture(t)`
+and read `engine.canvas` in the same frame.
+
+For a photographic backdrop, set `world.textures.sky` and spread the
+`{ sky, skyWGSL }` returned by `panoramaSky()` into the world. The wide
+projection uses `panoramaSky({ haze, zenith })` with two RGB triples.
+For a rocky snow line, call `mountainFaces(world.rendering.materials,
+{ id, texture, altitude, distance })` before `applyWeather`. Supply a
+landscape texture key, a `cliff` texture and two `[start, end]` ranges
+in metres. The helper reserves the first surface map for the landscape.
+Both shaders use the same course parameters.
+
+Keep the last corner of both triangles in a terrain cell on the same
+material. `snowRendering` sets `flatMaterial: 'last'` so the renderer keeps
+these boundaries on both backends. For custom scenery, provide the
+matching `shader.fragment` and `shader.wgsl` hooks before `applyWeather`.
+GLSL-only scenery uses WebGL2.
+
+## Terrain and snow
 
 For rolling grids, supply `terrain.map` as `[centreE, centreN, size, focus = 1]`,
 `terrain.treeline` and

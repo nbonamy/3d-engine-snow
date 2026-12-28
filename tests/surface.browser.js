@@ -1,10 +1,16 @@
 import assert from 'node:assert/strict'
-import { chromium } from 'playwright'
+import { resolve } from 'node:path'
+import { chromium, webkit } from 'playwright'
+import { checkBackend } from './webgpu.browser.js'
 
-// Serve only the fixture and its installed modules. No game, assets or server.
-const browser = await chromium.launch({
-  args: process.platform === 'darwin' ? ['--use-angle=metal'] : ['--enable-unsafe-swiftshader'],
-})
+// Loopback is a secure context for WebGPU. Serve only the fixture and its
+// modules via Playwright, with an optional local renderer for development.
+const origin = 'http://127.0.0.1:5789'
+const native = process.argv.includes('--webgpu')
+const renderer = process.argv.find(arg => arg.startsWith('--engine='))?.slice(9) ?? 'node_modules/@nbonamy/3d'
+const platform = process.argv.includes('--webkit') ? webkit : chromium
+const args = process.platform === 'darwin' ? ['--use-angle=metal'] : ['--enable-unsafe-swiftshader']
+const browser = await platform.launch(platform === chromium ? { args } : {})
 try {
   const page = await browser.newPage()
   const errors = []
@@ -15,27 +21,33 @@ try {
   const imports = {
     'three': '/node_modules/three/build/three.module.js',
     'three/addons/': '/node_modules/three/examples/jsm/',
-    '@nbonamy/3d': '/node_modules/@nbonamy/3d/engine/index.js',
+    '@nbonamy/3d': '/engine/index.js',
     '@nbonamy/3d-engine-snow/': '/src/',
   }
-  await page.route('http://snow.test/**', route => {
+  await page.route(origin + '/**', route => {
     const { pathname } = new URL(route.request().url())
     if (pathname === '/') return route.fulfill({
       contentType: 'text/html',
       body: '<script type="importmap">' + JSON.stringify({ imports }) + '</script>',
     })
-    return route.fulfill({ path: '.' + pathname })
+    return route.fulfill({ path: resolve(pathname.startsWith('/engine/') ? renderer : '.', '.' + pathname) })
   })
-  await page.goto('http://snow.test/')
+  await page.goto(origin + (native ? '/' : '/?webgl2'))
   for (const mode of ['auto', 'basic']) {
-    const result = await page.evaluate(async (mode) => {
-      const { createEngine, createModelBuilder } = await import('@nbonamy/3d')
+    const result = await page.evaluate(async ({ mode, native }) => {
+      const { createModelBuilder } = await import('@nbonamy/3d')
       const { PlaneGeometry } = await import('three')
       const { grooming } = await import('@nbonamy/3d-engine-snow/grooming.js')
-      const { track } = await import('@nbonamy/3d-engine-snow/spray.js')
-      const { applyWeather, snowRendering } = await import('@nbonamy/3d-engine-snow/weather.js')
+      const { track, stripIndices } = await import('@nbonamy/3d-engine-snow/spray.js')
+      const { applyWeather, snowRendering, createSnowEngine } = await import('@nbonamy/3d-engine-snow/weather.js')
       const canvas = document.createElement('canvas')
-      const engine = createEngine(canvas, { mode })
+      const engine = createSnowEngine(canvas, { mode })
+      const backend = native && mode !== 'basic' ? 'webgpu' : 'webgl2'
+      function check(scene) {
+        if ((scene.backend ?? 'webgl2') !== backend) {
+          throw Error('Expected ' + backend + ', got ' + scene.backend + ' ' + (scene.fallback ?? ''))
+        }
+      }
       const tile = document.createElement('canvas')
       tile.width = 1024
       tile.height = 256
@@ -52,8 +64,21 @@ try {
       for (let x = 0; x < tile.width; x += 128) ctx.fillRect(x, 0, 45, tile.height)
       const powder = tile.toDataURL()
       const size = 256
-      function read(scene) {
+      const sample = document.createElement('canvas')
+      sample.width = sample.height = size
+      const copy = sample.getContext('2d', { willReadFrequently: true })
+      copy.setTransform(1, 0, 0, -1, 0, size)
+      async function read(scene) {
+        check(scene)
+        // A WebGPU canvas presents one texture per animation frame. WebKit
+        // reuses the first snapshot if several reads happen in one frame.
+        if (scene.backend === 'webgpu') await new Promise(requestAnimationFrame)
         scene.render(0)
+        check(scene)
+        if (scene.backend === 'webgpu') {
+          copy.drawImage(engine.canvas, 0, 0)
+          return copy.getImageData(0, 0, size, size).data
+        }
         const gl = scene.renderer.getContext()
         const pixels = new Uint8Array(size * size * 4)
         gl.readPixels(0, 0, size, size, gl.RGBA, gl.UNSIGNED_BYTE, pixels)
@@ -72,6 +97,11 @@ try {
             if (id==25. && p.y<-.025) { rgb=vec3(1.,0.,0.); return true; }
             if (id==28.) { rgb=vec3(0.,1.,0.); return true; }
             return false;
+          }`, wgsl: `
+          fn shadeSurface(id: u32, p: vec3f, n: vec3f, eye: vec3f, tint: vec3f, uv: vec2f) -> vec4f {
+            if (id == 25u && p.y < -.025) { return vec4f(1,0,0,1); }
+            if (id == 28u) { return vec4f(0,1,0,1); }
+            return vec4f(0);
           }` }
         let board, skis
         const lighting = { sun: [0.85, 0.36, 0.31], sunlight: [1.2, 1, 0.8], ambient: 0.4, shadowRadius: 9.75 }
@@ -81,23 +111,33 @@ try {
             board = track(b)
             skis = track(b, 1)
             const plane = new PlaneGeometry(30, 30).rotateX(-Math.PI / 2)
+            // Like the rolling terrain, both triangles must take their
+            // material from their shared last corner. Mark the other side
+            // of the cell green so a first-corner lookup fails visibly.
+            plane.setIndex([0, 2, 1, 2, 3, 1])
             b.emit(plane, [1, 1, 1, 23])
             b.emit(plane.clone().translate(0, -0.5, 0), [1, 1, 1, 28])
             // A small caster directly between the light and the centre pixel.
             if (shadows) b.box(...lighting.sun.map(x => 2 * x), 0.48, 0.48, 0.48, [1, 1, 1, 23])
-            return b.finish()
+            const model = b.finish()
+            const { index, attributes: { pigment } } = model.geometry
+            const start = 2 * stripIndices
+            for (const i of [start, start + 3]) pigment.setW(index.getX(i), 28)
+            return model
           },
           aperture: 0,
           environment: { resolution: 32, center: [0, 4, 0] },
           sky: 'vec3 atmosphere(vec3 d) { return vec3(.55,.65,.82); }',
+          skyWGSL: 'fn atmosphere(d: vec3f, air: vec3f) -> vec3f { return vec3f(.55,.65,.82); }',
           lighting: { ...lighting },
           textures: { snow: powder, nylon: stripes, cutout: stripes },
           rendering,
         }
         if (weather) {
-          const sky = world.sky
+          const { sky, skyWGSL } = world
           applyWeather(world, { weather, multiplayer: true })
           world.sky = sky
+          world.skyWGSL = skyWGSL
           world.lighting = lighting
           delete rendering.haze
         }
@@ -106,7 +146,7 @@ try {
         // Cover several drifts, then move in close to inspect the two strips.
         scene.camera.position.set(0, 15, 0.001)
         scene.camera.lookAt(0, 0, 0)
-        const pixels = read(scene)
+        const pixels = await read(scene)
         let brightness = 0
         for (let i = 0; i < pixels.length; i += 4) brightness += pixels[i] / (size * size)
         if (shadows) return { mode: scene.mode, brightness, centre: pixels[2 * size * (size + 1)] }
@@ -133,8 +173,8 @@ try {
           board(scene, { ...step, ride: 'board', x: -0.65 })
           skis(scene, { ...step, ride: 'skis', x: 0.65 }, 0.22)
         }
-        function grooves(gap = false) {
-          const frame = read(scene)
+        async function grooves(gap = false) {
+          const frame = await read(scene)
           let bands = 0, red = false, holes = 0, before = false, after = false
           for (let i = 0; i < frame.length; i += 4) {
             const color = frame[i + 1]
@@ -149,11 +189,11 @@ try {
           }
           return gap ? { bands, holes, before, after } : { bands, holes }
         }
-        const both = grooves()
+        const both = await grooves()
         board(scene, { ...r, time: 0, s: 0, ride: 'board' })
-        const twin = grooves()
+        const twin = await grooves()
         skis(scene, { ...r, leg: 1, time: 0.1, s: 0, air: 1, ride: 'skis' })
-        const empty = grooves()
+        const empty = await grooves()
         // Fill and scroll the strip past a break. The groove must still
         // show up either side of the gap, never across its centre.
         const gaps = []
@@ -163,7 +203,7 @@ try {
             const s = (i - 45) * 0.2
             board(scene, { ...r, ride: 'board', x: 0, s, time: i / 30, travelled: i, [reason]: Math.abs(s) < 0.6 })
           }
-          gaps.push(grooves(true))
+          gaps.push(await grooves(true))
         }
         return { mode: scene.mode, variation, brightness, both, twin, empty, gaps }
       }
@@ -177,6 +217,10 @@ try {
             if (id!=28.) return false;
             rgb=vec3(.8,.1,.1);
             return true;
+          }`, wgsl: `
+          fn shadeSurface(id: u32, p: vec3f, n: vec3f, eye: vec3f, tint: vec3f, uv: vec2f) -> vec4f {
+            if (id == 28u) { return vec4f(.8,.1,.1,1); }
+            return vec4f(0);
           }` }
         const world = {
           build() {
@@ -208,19 +252,19 @@ try {
           scene.camera.lookAt(x, 0, target)
           return read(scene)
         }
-        const pixels = capture(0, 7.6, 0.001, 0)
+        const pixels = await capture(0, 7.6, 0.001, 0)
         if (day && mode === 'basic') {
           // Keep the framing fixed beyond the join to the distant landscape.
           scene.camera.far = 320
           scene.camera.zoom = 240 / 7.6
           scene.camera.updateProjectionMatrix()
-          return { mode: scene.mode, pixels, far: capture(0, 240, 0.001, 0) }
+          return { mode: scene.mode, pixels, far: await capture(0, 240, 0.001, 0) }
         }
         // Look along the wide strip with the camera banked into a turn.
         // The distant end crosses the point where fine detail fades out.
         scene.camera.fov = 55
         scene.camera.up.set(0.08, 1, 0)
-        const downhill = capture(-26, 1.7, 3, -10)
+        const downhill = await capture(-26, 1.7, 3, -10)
         return { mode: scene.mode, pixels, downhill }
       }
       const stock = await render(false)
@@ -253,6 +297,7 @@ try {
       for (let i = 0; i < worn.downhill.length; i += 4)
         if (stock.downhill[i] > 80 && worn.downhill[i] < 12) black++
       return {
+        backend,
         modes: [stock.mode, worn.mode, custom.mode, sunny.mode, lit.mode, original.mode, clear.mode, fresh.mode],
         original, clear, fresh, shadow,
         snow: band(43).changed,
@@ -264,11 +309,12 @@ try {
         jacketRGB: [band(213, sunny).rgb, band(213, lit).rgb],
         black,
       }
-    }, mode)
-    console.log(result)
+    }, { mode, native })
+    console.log(platform.name(), result)
     assert.deepEqual(errors, [])
     const expected = mode === 'auto' ? 'hdr' : 'basic'
     assert.ok(result.modes.every(m => m === expected), 'unexpected renderer fallback')
+    assert.equal(result.clear.empty.holes, 0, 'terrain triangles lost their shared last-corner material')
     assert.ok(result.clear.variation < result.original.variation * 0.6, 'unbroken snow is still clumpy')
     assert.ok(result.fresh.variation > 0 && result.fresh.variation < result.clear.variation * 0.8,
       'snowfall should soften fine detail without leaving a flat colour')
@@ -300,6 +346,11 @@ try {
       assert.ok(oldFar[0] > 80 && newFar.every((v, i) => Math.abs(v - oldFar[i]) < 8),
         'local sun correction leaked onto the backdrop')
     }
+  }
+  if (native) {
+    await checkBackend(page)
+    assert.deepEqual(errors, [])
+    console.log(platform.name(), 'skies, mountain, capture, loss, rebind, course change and fallback passed')
   }
 } finally {
   await browser.close()

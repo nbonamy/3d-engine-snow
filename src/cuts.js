@@ -19,11 +19,12 @@ export function cutShader(multiplayer) {
   const boxes = riders * (groups + 1)
   return {
     uniforms: {
-      uSnowEdges: { value: new Float32Array(4 * edges) },
-      uSnowBoxes: { value: new Float32Array(4 * boxes) },
-      uSnowSpan: { value: new Float32Array(2 * riders) },
-      uSnowWidths: { value: new Float32Array(4 * Math.ceil(edges / 4)) },
+      uSnowEdges: { value: new Float32Array(4 * edges), itemSize: 4 },
+      uSnowBoxes: { value: new Float32Array(4 * boxes), itemSize: 4 },
+      uSnowSpan: { value: new Float32Array(2 * riders), itemSize: 2 },
+      uSnowWidths: { value: new Float32Array(4 * Math.ceil(edges / 4)), itemSize: 4 },
     },
+    wgsl: cutWGSL(multiplayer),
     fragment: `
 uniform vec4 uSnowEdges[${edges}];
 uniform vec4 uSnowBoxes[${boxes}];
@@ -71,6 +72,50 @@ bool cutSnow() {
   return insideCut(0,p)${multiplayer ? ' || insideCut(1,p)' : ''};
 }`,
   }
+}
+
+// Both backends read the same strip data. Uniform elements in WebGPU have a
+// 16-byte stride, including the single-rider height range.
+function cutWGSL(multiplayer) {
+  return /* wgsl */ `
+fn skiWidth(row: u32) -> f32 { return u.uSnowWidths[row / 4u][row % 4u]; }
+fn withinSnowBox(p: vec2f, box: vec4f) -> bool {
+  return all(p >= box.xy) && all(p <= box.zw);
+}
+fn sideOfEdge(p: vec2f, a: vec2f, b: vec2f) -> f32 {
+  let d = b - a;
+  return dot(vec2f(-d.y, d.x), p - a);
+}
+fn insideCut(rider: u32, point: vec3f) -> bool {
+  let p = vec2f(point.x, -point.z);
+  let box = rider * ${groups + 1}u;
+  let span = u.uSnowSpan[rider].xy;
+  if (point.y < span.x || point.y > span.y || !withinSnowBox(p, u.uSnowBoxes[box])) { return false; }
+  var found = false;
+  for (var j = 0u; j < ${groups}u; j++) {
+    if (!withinSnowBox(p, u.uSnowBoxes[box + j + 1u])) { continue; }
+    let start = rider * ${rows}u + j * ${step}u;
+    var a = u.uSnowEdges[start];
+    for (var k = 1u; k <= ${step}u; k++) {
+      if (j * ${step}u + k >= ${rows}u) { break; }
+      let b = u.uSnowEdges[start + k];
+      if (any(a.xy != a.zw) && any(b.xy != b.zw) &&
+          sideOfEdge(p, a.xy, a.zw) >= 0. && sideOfEdge(p, b.xy, b.zw) <= 0. &&
+          sideOfEdge(p, a.xy, b.xy) <= 0. && sideOfEdge(p, a.zw, b.zw) >= 0.) {
+        let width = skiWidth(start + k - 1u);
+        let left = (a.zw - a.xy) * width;
+        let right = (b.zw - b.xy) * skiWidth(start + k);
+        found = found || width == 0. || sideOfEdge(p, a.xy + left, b.xy + right) >= 0.
+                      || sideOfEdge(p, a.zw - left, b.zw - right) <= 0.;
+      }
+      a = b;
+    }
+  }
+  return found;
+}
+fn cutSnow(point: vec3f) -> bool {
+  return insideCut(0u, point)${multiplayer ? ' || insideCut(1u, point)' : ''};
+}`
 }
 
 function extend(boxes, i, a, b) {

@@ -4,7 +4,7 @@ import { createModelBuilder } from '@nbonamy/3d'
 import { createRun as start } from '@nbonamy/3d-engine-snow/run.js'
 import { powder, track } from '@nbonamy/3d-engine-snow/spray.js'
 import { applyWeather, snowRendering } from '@nbonamy/3d-engine-snow/weather.js'
-import { alpineSky } from '@nbonamy/3d-engine-snow/terrain.js'
+import { alpineSky, alpineSkyWGSL, mountainFaces, panoramaSky } from '@nbonamy/3d-engine-snow/terrain.js'
 
 function rider() {
   return start('freeride', { launch: 18, height: () => 1450, centre: () => 0, depth: () => 0 })
@@ -132,4 +132,96 @@ test('world materials are independent and low-sampler scenes can use untextured 
   assert.equal(b.sprites.capacity, 1800)
   assert.equal(b.haze.density, 0.058)
   assert.deepEqual(world.lighting.sunlight, [0.64, 0.32, 0.32])
+})
+
+test('both alpine skies and a custom panorama keep a single weather entry point', () => {
+  const sun = [-0.59, 0.282, -0.76]
+  const panorama = 'fn atmosphere(d: vec3f, air: vec3f) -> vec3f { return air; }'
+  for (const skyWGSL of [alpineSkyWGSL(sun), alpineSkyWGSL(sun, true), panorama]) {
+    for (const weather of ['sunny', 'snow', 'fog']) for (const night of [true, false]) {
+      const world = {
+        lighting: { sunlight: [1, 2, 3], ambient: 0.5 },
+        rendering: snowRendering(), sky: alpineSky(sun), skyWGSL,
+      }
+      applyWeather(world, { weather, night, tint: [0.2, 0.3, 0.4] })
+      assert.equal(world.skyWGSL.match(/fn atmosphere\(/g).length, 1)
+      if (!night && weather === 'sunny') assert.equal(world.skyWGSL, skyWGSL)
+      else {
+        assert.match(world.skyWGSL, /fn landscapeSky\(/)
+        assert.ok(world.skyWGSL.includes(world.rendering.haze.color.join(',')))
+        assert.equal(world.skyWGSL.includes('let moon'), night)
+      }
+    }
+  }
+})
+
+test('ordinary slopes supply both shaders and GLSL-only scenery keeps the WebGL fallback', () => {
+  const rendering = snowRendering()
+  assert.equal(rendering.flatMaterial, 'last')
+  applyWeather({ rendering, lighting: {}, textures: { snow: 'tile' } })
+  const { shader } = rendering.materials
+  assert.match(shader.wgsl, /fn shadeSurface\(/)
+  assert.match(shader.wgslFinish, /fn finishSurface\(/)
+  assert.match(shader.wgslFinish, /cutSnow\(v\.p\)/)
+  assert.equal(shader.wgslShadow, undefined)
+
+  const legacy = snowRendering()
+  const fragment = 'bool shadeSurface(float id, vec3 p, vec3 n, vec3 v, vec3 tint, vec2 uv, out vec3 rgb) { return false; }'
+  legacy.materials.shader = { fragment }
+  const world = { rendering: legacy, lighting: {}, textures: { snow: 'tile' }, sky: alpineSky([1, 1, 1]) }
+  applyWeather(world, { night: true })
+  assert.ok(legacy.materials.shader.fragment.startsWith(fragment))
+  assert.equal(legacy.materials.shader.wgsl, undefined)
+  assert.equal(world.skyWGSL, undefined)
+})
+
+test('snow preserves landscape hooks and mutable typed cut arrays for one or two riders', () => {
+  const fragment = 'bool shadeSurface(float id, vec3 p, vec3 n, vec3 v, vec3 tint, vec2 uv, out vec3 rgb) { return false; }'
+  const wgsl = 'fn shadeSurface(id:u32,p:vec3f,n:vec3f,eye:vec3f,tint:vec3f,uv:vec2f) -> vec4f { return vec4f(0); }'
+  const strength = { value: 0.7 }
+  for (const multiplayer of [false, true]) {
+    const rendering = snowRendering({ texturedTracks: false })
+    rendering.materials.shader = { fragment, wgsl, uniforms: { strength } }
+    rendering.shadow = { size: 512 }
+    const world = { rendering, textures: { snow: 'tile' }, lighting: { shadowRadius: 16 } }
+    applyWeather(world, { multiplayer })
+    const shader = rendering.materials.shader
+    assert.ok(shader.fragment.startsWith(fragment))
+    assert.equal(shader.wgsl, wgsl)
+    assert.match(shader.wgslFinish, /fn finishSurface\(/)
+    assert.match(shader.wgslShadow, /fn shadowPoint\(/)
+    assert.equal(shader.uniforms.strength, strength)
+    const riders = multiplayer ? 2 : 1
+    for (const [key, count, itemSize] of [
+      ['uSnowEdges', 54 * riders, 4], ['uSnowBoxes', 10 * riders, 4],
+      ['uSnowSpan', riders, 2], ['uSnowWidths', Math.ceil(54 * riders / 4), 4],
+    ]) {
+      const uniform = shader.uniforms[key]
+      assert.equal(uniform.itemSize, itemSize)
+      assert.ok(uniform.value instanceof Float32Array)
+      assert.equal(uniform.value.length, count * itemSize)
+    }
+  }
+})
+
+test('panoramas and the alpine snow line take colours and elevation ranges from the course', () => {
+  const high = panoramaSky()
+  const wide = panoramaSky({ zenith: [0.19, 0.34, 0.61], haze: [0.5, 0.64, 0.73] })
+  for (const { sky, skyWGSL } of [high, wide]) {
+    assert.match(sky, /texture\(panorama,/)
+    assert.match(skyWGSL, /textureSample\(panorama, panoramaSampler,/)
+  }
+  for (const code of [wide.sky, wide.skyWGSL]) {
+    assert.ok(code.includes('0.5,0.64,0.73'))
+    assert.ok(code.includes('0.19,0.34,0.61'))
+  }
+  const rendering = snowRendering({ texturedTracks: false })
+  const { materials } = rendering
+  mountainFaces(materials, { id: 33, texture: 'face', altitude: [1800, 1980], distance: [900, 2450] })
+  assert.equal(materials.surfaces[0].texture, 'face')
+  assert.equal(materials.surfaces[0].id, 33)
+  applyWeather({ rendering, lighting: {}, textures: { snow: 'snow', cliff: 'rock' } })
+  for (const code of [materials.shader.fragment, materials.shader.wgsl]) {
+    for (const value of ['surfaceMap0', 'cliffMap', '1800', '1980', '900', '2450']) assert.ok(code.includes(value))
+  }
 })

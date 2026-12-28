@@ -1,9 +1,25 @@
+import { createEngine } from '@nbonamy/3d'
 import { clamp } from './math.js'
 import { cutShader } from './cuts.js'
+import { defaultSurfaceWGSL, snowHooks, weatherSkyWGSL } from './snow-wgsl.js'
+
+// Choose once for both games. Device availability and loss are handled by
+// the shared renderer. A canvas can belong to a different browsing context.
+export function createSnowEngine(canvas, options = {}) {
+  const view = canvas.ownerDocument?.defaultView ?? globalThis
+  const query = new URLSearchParams(view.location?.search)
+  const mode = query.has('basic') ? 'basic' : options.mode ?? 'auto'
+  const gpu = mode !== 'basic' && view.navigator?.gpu && !query.has('webgl2')
+  const backend = gpu ? options.backend ?? 'webgpu' : 'webgl2'
+  return createEngine(canvas, { ...options, mode, backend })
+}
 
 // Fresh objects per world so callers can add their own materials and textures.
 export function snowRendering({ ride = 'board', texturedTracks = true } = {}) {
   return {
+    // Both triangles in a terrain cell end on the same material corner.
+    // Keep snow, ice and rock boundaries identical across backends.
+    flatMaterial: 'last',
     sections: { nonCasters: [20, 25] },
     materials: {
       types: { led: 29, cutout: 22, snow: 23, ice: 24, cliff: 31 },
@@ -72,6 +88,7 @@ export function applyWeather(
     `
       : ''
     const veil = weather === 'fog' ? '0.01+0.09*h' : weather === 'snow' ? '0.18+0.24*h' : '1.'
+    if (world.skyWGSL) world.skyWGSL = weatherSkyWGSL(world.skyWGSL, night, world.rendering.haze.color, veil)
     world.sky =
       world.sky.replace('vec3 atmosphere(', 'vec3 landscapeSky(') +
       `
@@ -96,11 +113,11 @@ bool shadeSurface(float id, vec3 p, vec3 n, vec3 v, vec3 tint, vec2 uv, out vec3
 // sun direction (also used in baked mountain shadows) and low winter light.
 function pisteDaylight({ lighting, rendering }) {
   const { sun, sunlight, skyTint } = lighting ?? {}
-  if (!sun || !sunlight || !skyTint) return ''
+  if (!sun || !sunlight || !skyTint) return
   const height = sun.isVector3 ? sun.y / sun.length() : sun[1] / Math.hypot(...sun)
   const [red, green, blue] = sunlight
   const strength = clamp((height * green - 0.4) / 0.45)
-  if (!strength) return ''
+  if (!strength) return
 
   // Keep the sun slightly warm. Reduce sky fill on the snow, while letting
   // reflected light reach the underside of equipment and shaded clothing.
@@ -115,22 +132,24 @@ function pisteDaylight({ lighting, rendering }) {
   if (!rendering.materials.shader && rendering.hemisphere != null)
     rendering.hemisphere *= 1 - 0.31 * strength
 
-  const cloth = rendering.materials.surfaces.some(s => s.id === 26 && s.texture === 'nylon') ? `
+  const nylon = rendering.materials.surfaces.some(s => s.id === 26 && s.texture === 'nylon') ? 1.1 * strength : 0
+  const cloth = nylon ? `
   // Limit bloom from bright nylon channels without muting shaded clothing.
   if (kind==26.) {
     float sunward=max(0.,dot(n,sun));
-    diffuse/=1.+float(${1.1 * strength})*sunward*max(vec3(0.),diffuse-.6);
+    diffuse/=1.+float(${nylon})*sunward*max(vec3(0.),diffuse-.6);
   }` : ''
 
   // Basic lights even sun-facing slopes with skyTint. Precompute the missing
   // warm component here, then fade it before the distant landscape begins.
   const gain = lighting.sunlight.map((v, i) => (0.52 * strength * v / (0.18 + lighting.skyTint[i])).toFixed(5))
-  return `
+  const fragment = `
   #ifdef SURFACE_HDR${cloth}
   #else
   float nearby=1.-smoothstep(70.,215.,distance(cameraPosition,P));
   diffuse*=1.+vec3(${gain.join(',')})*nearby*max(0.,dot(n,sun));
   #endif`
+  return { fragment, nylon }
 }
 
 function configureSnow(world, weather, night, multiplayer) {
@@ -141,7 +160,8 @@ function configureSnow(world, weather, night, multiplayer) {
   if (!groom && !world.textures?.snow) return
 
   const clear = weather === 'sunny' && !night
-  const daylight = groom && clear ? pisteDaylight(world) : ''
+  const daylight = groom && clear ? pisteDaylight(world) : null
+  const bias = shadowBias(world)
   const cuts = world.textures?.snow && surfaces.some(s => s.id === 25) ? cutShader(multiplayer) : null
 
   // The snow preset already binds this image. Reuse its sampler for the track
@@ -150,7 +170,8 @@ function configureSnow(world, weather, night, multiplayer) {
   const shader = materials.shader
   const track = surfaces.find((s) => s.id === 25 && s.texture === 'snow' && s.projection === 'xz')
   let trackDetail = ''
-  if (track && !shader) {
+  const reuseMap = track && !shader
+  if (reuseMap) {
     const { tileSize = 1, relief = 0 } = track
     delete track.texture
     trackDetail = `
@@ -174,15 +195,20 @@ function configureSnow(world, weather, night, multiplayer) {
     diffuse*=1.+loose*(.47*lump+.25*chip);
   }`
 
-  // Wrap the pinned renderer's material pass in both HDR and basic.
+  // A GLSL-only game shader must still trigger the renderer's WebGL fallback.
+  const hooks = world.textures?.snow && snowHooks({
+    id: materials.types.snow, weather, clear, cuts, track, reuseMap, groom, nylon: daylight?.nylon, bias,
+  })
   materials.shader = {
     ...shader,
+    ...hooks,
+    wgsl: shader?.wgsl ?? (shader?.fragment ? undefined : defaultSurfaceWGSL),
     uniforms: { ...shader?.uniforms, ...cuts?.uniforms },
     fragment: `${shader?.fragment ?? defaultSurface}
 #ifdef SNOW_MAP
 ${cuts?.fragment ?? ''}
 ${groom ? groomSurface(groom) : ''}
-${powderShadow(world)}
+${powderShadow(bias)}
 void powderSnow(inout vec3 n, inout vec3 diffuse, inout vec3 f0, inout float rough) {
   vec3 base=normalize(N)*(gl_FrontFacing?1.:-1.);
   vec2 p=mat2(.8,.6,-.6,.8)*P.xz;
@@ -195,7 +221,7 @@ void snowFinish(vec2 uv, float kind, inout vec3 n, inout vec3 diffuse, inout vec
                 inout float rough, inout float reflection, inout bool coated, inout vec3 emitted) {
   if (kind==MAT_SNOW) powderSnow(n,diffuse,f0,rough);
   else finishMaterial(uv,kind,n,diffuse,f0,rough,reflection,coated,emitted);${trackDetail}
-  ${groom ? 'if (kind==21.) groomSnow(n,diffuse,rough);' : ''}${daylight}
+  ${groom ? 'if (kind==21.) groomSnow(n,diffuse,rough);' : ''}${daylight?.fragment ?? ''}
 }
 #define finishMaterial snowFinish
 #endif`,
@@ -205,16 +231,21 @@ void snowFinish(vec2 uv, float kind, inout vec3 n, inout vec3 diffuse, inout vec
 // On grazing slopes neighbouring shadow samples can fall under the snow,
 // printing the filter pattern into the powder. Move the depth comparison
 // towards the sun without shifting the shadow in the plane of the light.
-function powderShadow({ lighting, rendering }) {
+function shadowBias({ lighting, rendering }) {
   const radius = lighting?.shadowRadius, size = rendering.shadow?.size
-  if (!radius || !size) return ''
+  if (!radius || !size) return 0
   const texel = 2 * radius / size
+  return Math.min(0.05, 1.2 * texel)
+}
+
+function powderShadow(bias) {
+  if (!bias) return ''
   return `
 #if defined(SURFACE_HDR) && !defined(NO_SHADOWS)
 float powderVisibility(vec3 p,vec3 n) {
   if (materialOf(materialCode)==MAT_SNOW) {
     float cosine=clamp(dot(n,sun),0.,1.);
-    p+=sun*(float(${Math.min(0.05, 1.2 * texel)})*(1.-cosine*cosine)/max(cosine,.33));
+    p+=sun*(float(${bias})*(1.-cosine*cosine)/max(cosine,.33));
   }
   return visible(p,n);
 }

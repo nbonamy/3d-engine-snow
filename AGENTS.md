@@ -11,9 +11,13 @@ with 3D Snow before changing a consumer contract.
   multiplayer in the games. Pass differences through course data and options.
 - Keep keyboard and touch interpretation in `controls.js`. Games route events
   and handle menus, shortcuts and game-specific actions.
+- Keep snow renderer selection, paired GLSL and WGSL skies, mountain faces,
+  weather and track cuts here. Games supply images and course parameters.
+  The shared `@nbonamy/3d` renderer owns GPU devices and canvas replacement.
 - Use the single shared `@nbonamy/3d` engine and matching `three` peer. Keep
   development pins aligned with the consumers. No game imports in this package.
 - Exercise changes with `npm test` and verify public exports with `npm pack`.
   Check gameplay changes on both a bounded course and an open mountain.
+  For shader changes, run the WebGL2 and native HDR checks in `README.md`.
 - Work on main. Leave changes local for review unless Nicolas explicitly asks
   for a commit or publication.
