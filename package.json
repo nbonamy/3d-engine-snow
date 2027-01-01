@@ -22,12 +22,15 @@
     "./snowboard.js": "./src/snowboard.js",
     "./grooming.js": "./src/grooming.js",
     "./camera.js": "./src/camera.js",
+    "./lookout.js": "./src/lookout.js",
+    "./lookout.css": "./src/lookout.css",
     "./weather.js": "./src/weather.js",
     "./terrain.js": "./src/terrain.js",
     "./vite.js": "./vite.js"
   },
   "scripts": {
     "test": "node --test tests/*.test.js",
+    "test:lookout": "node tests/lookout.browser.js",
     "test:render": "node tests/surface.browser.js"
   },
   "peerDependencies": {

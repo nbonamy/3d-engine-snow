@@ -19,7 +19,7 @@ test('the tarball exposes only the documented modules and resolves both peers fr
   const [pack] = JSON.parse(execFileSync('npm', ['pack', '--json', '--pack-destination', dir]))
   const manifest = JSON.parse(readFileSync('package.json', 'utf8'))
   const files = Object.values(manifest.exports).map(file => file.slice(2))
-  const internal = ['alpine', 'board-contact', 'boots', 'cuts', 'helmet', 'snow-wgsl', 'suit']
+  const internal = ['alpine', 'board-contact', 'boots', 'cuts', 'helmet', 'labels', 'peaks', 'ridges', 'sightlines', 'snow-wgsl', 'suit']
   assert.deepEqual(pack.files.map(f => f.path).sort(),
     [...files, ...internal.map(name => 'src/' + name + '.js'), 'API.md', 'README.md', 'package.json'].sort())
 
@@ -42,6 +42,10 @@ test('the tarball exposes only the documented modules and resolves both peers fr
     const id = manifest.name + path.slice(1)
     const installed = game.resolve(id)
     assert.equal(installed, resolve(dir, 'node_modules', manifest.name, manifest.exports[path]))
+    if (path === './lookout.css') {
+      assert.deepEqual(readFileSync(installed), readFileSync(manifest.exports[path]))
+      continue
+    }
     const module = await import(pathToFileURL(installed))
     assert.deepEqual(Object.keys(module), Object.keys(await import(id)))
     if (path === './vite.js') {

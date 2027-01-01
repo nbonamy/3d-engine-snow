@@ -1,6 +1,7 @@
 import { BufferAttribute, BufferGeometry, DynamicDrawUsage, PlaneGeometry } from 'three'
 import { stripIndices, stripVertices } from './spray.js'
 import { clamp } from './math.js'
+import { summitInset } from './ridges.js'
 
 const { sin, cos, round, sqrt, min } = Math
 
@@ -14,6 +15,7 @@ const cells = 128,
 const faceCount = 6 * cells * cells
 const rimCount = faceCount * 0.75
 const maxGroomStep = 2
+const summitCells = 144
 const street = [0.16, 0.19, 0.23], water = [0.023, 0.135, 0.17]
 
 // Both the rolling grid and the scenery that follows it use this layout.
@@ -36,6 +38,15 @@ export function terrainEnd(tracks, terrain) {
   return { vertex, first }
 }
 
+// On single-mesh courses the builder stores tracks and relief first and
+// movable props and riders after traceCount. Share the static indices only.
+export function staticScenery({ geometry, traceCount }, tracks, terrain) {
+  const { first } = terrainEnd(tracks, terrain)
+  const start = first + (terrain.summit ? 6 * summitCells ** 2 : 0)
+  const array = geometry.index.array.subarray(start, traceCount)
+  return [{ attributes: geometry.attributes, index: { array } }]
+}
+
 // Invert the optional near-field sampling of the landscape texture.
 // Explore supplies its own projection for the valley and distant peaks.
 function landscapeUV({ map: [cx, cy, size, focus = 1], textureAxis }) {
@@ -52,14 +63,14 @@ function summit(b, terrain, project) {
     summit: [x, y],
     sample,
   } = terrain
-  const g = new PlaneGeometry(2304, 2304, 144, 144).rotateX(-Math.PI / 2)
+  const g = new PlaneGeometry(2304, 2304, summitCells, summitCells).rotateX(-Math.PI / 2)
   const { position, uv } = g.attributes
   for (let i = 0; i < position.count; i++) {
     const u = position.getX(i),
       v = -position.getZ(i)
     const e = x + u,
       n = y + v
-    const rim = clamp((Math.max(Math.abs(u), Math.abs(v)) - 960) / 192)
+    const rim = clamp(-summitInset(terrain.summit, e, n) / 192)
     position.setXYZ(i, e, sample(e, n) - 200 * rim ** 2, -n)
     project(uv, i, e, n)
   }
@@ -141,8 +152,7 @@ export function relief(b, course, tracks = 1, piste) {
             n = y + j * step
           heights[k] = ground(e, n)
           if (step >= 16 && terrain.summit) {
-            const r = Math.max(Math.abs(e - terrain.summit[0]), Math.abs(n - terrain.summit[1]))
-            heights[k] -= 200 * clamp((960 - r) / 420)
+            heights[k] -= 200 * clamp(summitInset(terrain.summit, e, n) / 420)
           }
         }
       if (crests) for (const [k, pt] of crests) heights[k] = pt.height ?? heights[k]

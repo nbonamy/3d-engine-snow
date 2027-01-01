@@ -5,7 +5,7 @@ import { readdirSync, readFileSync } from 'node:fs'
 function fingerprint() {
   const src = new URL('./src/', import.meta.url)
   const hash = createHash('sha256')
-  for (const name of readdirSync(src).filter((name) => name.endsWith('.js')).sort()) {
+  for (const name of readdirSync(src).filter((name) => /\.(js|css)$/.test(name)).sort()) {
     hash.update(name).update('\0').update(readFileSync(new URL(name, src))).update('\0')
   }
   return hash.digest('hex').slice(0, 16)

@@ -3,6 +3,14 @@ import { approach, clamp, zone } from './math.js'
 export const cameraModes = Object.freeze(['follow', 'wide', 'first-person'])
 export const nextCameraMode = (mode) => cameraModes[(cameraModes.indexOf(mode) + 1) % cameraModes.length]
 
+// Convert a raw ride exactly once. Follow poses use a world-height facade,
+// while the panorama still needs the original course and its surveyed peaks.
+export function worldPose(r, projected = r.course) {
+  if (!r.course.world) return r
+  const { e, n, bearing } = r.course.world(r.x, r.s)
+  return { ...r, x: e, s: n, course: projected, board: r.board + bearing, heading: r.heading + bearing }
+}
+
 // Each view owns its smoothing state, including the frame used by its headlamp.
 export function followCamera({
   course,
@@ -25,9 +33,7 @@ export function followCamera({
     pace = 0,
     rush = 0
   function project(r) {
-    if (!course.world) return r
-    const { e, n, bearing } = r.course.world(r.x, r.s)
-    return { ...r, x: e, s: n, course: projected, board: r.board + bearing, heading: r.heading + bearing }
+    return course.world ? worldPose(r, projected) : r
   }
 
   // Northing can decrease during an open run. Follow distance travelled and

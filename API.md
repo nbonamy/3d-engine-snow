@@ -131,14 +131,15 @@ Keep the same grooming object for terrain, tracks and spray.
 | Entry point | Public exports |
 | --- | --- |
 | `grooming.js` | `grooming(course, weather)` returns the corduroy surface and coverage queries, or null in fresh snow or on ungroomed courses |
-| `terrain.js` | `relief(builder, course, tracks, piste)`, `terrainEnd(tracks, terrain)`, `alpineSky(sun, clear)`, `alpineSkyWGSL(sun, clear)`, `panoramaSky(plate)`, `mountainFaces(materials, options)` |
+| `terrain.js` | `relief(builder, course, tracks, piste)`, `terrainEnd(tracks, terrain)`, `staticScenery(model, tracks, terrain)`, `alpineSky(sun, clear)`, `alpineSkyWGSL(sun, clear)`, `panoramaSky(plate)`, `mountainFaces(materials, options)` |
 | `spray.js` | `track(builder, index, piste)`, `stripVertices`, `stripIndices`, `plume()`, `powder(random, weather, night, density, piste)` |
 | `rider.js` | `rider(builder, ride, rival)` returns `animate` and `ghostParts` |
 | `skier.js`, `snowboard.js` | `skier`, `snowboarder` |
 | `equipment.js` | `ski`, `pole`, `snowmobile`, `sledSki`, `sledDrive`, `beltLength`, `beltPose` |
 | `rig.js` | `v`, `pose`, `segment`, `hinge`, `edgeMotion`, `fitLegs`, `rigidJoints`, `upperArm`, `forearm`, `legSegment` |
 | `skeleton.js` | `riderSkeleton`, `bindSuit`, `replaySuit` |
-| `camera.js` | `followCamera({ course, ride, multiplayer, gradeFactor, clearValley })`, `cameraModes`, `nextCameraMode(mode)` |
+| `camera.js` | `followCamera({ course, ride, multiplayer, gradeFactor, clearValley })`, `cameraModes`, `nextCameraMode(mode)`, `worldPose(r)` |
+| `lookout.js` | `panorama`, `skyline`, `visiblePeaks`, `unobstructed`, `treeCover`, `staticScenery`, `crestVertices`, `ridgeDetails` |
 | `weather.js` | `createSnowEngine(canvas, options)`, `snowRendering({ ride, texturedTracks })`, `applyWeather(world, options)` |
 
 ## Load a snow world
@@ -287,6 +288,71 @@ or spectator view, pass `'follow'` temporarily to show the full rider and
 keep a stable `viewKey` for the duration of that view. Changing the mode or
 key resets camera smoothing, as do restarts, a new leg or decreasing progress.
 
+### Mountain panorama
+
+Import the stylesheet in the browser entry point. The JavaScript module can
+also run terrain and sightline checks in Node.
+
+```js
+import { panorama, skyline, staticScenery } from '@nbonamy/3d-engine-snow/lookout.js'
+import '@nbonamy/3d-engine-snow/lookout.css'
+
+const lookout = panorama(() => r, controls.clear)
+const { terrain } = course
+// Before relief() allocates the terrain rings
+Object.assign(terrain, skyline(course.ground, terrain.peaks, { summit: terrain.summit }))
+// After builder.finish() on a single-mesh course
+const tiles = staticScenery(model, tracks, terrain)
+```
+
+Each survey point has `{ name, at: [east, north], altitude, offset? }` in metres.
+`altitude` is the published elevation shown on the label. The pin and its
+sightline use ground height plus the optional vertical `offset` for a structure
+such as a viewing terrace. Put fixed summit points on the detail mesh vertices.
+The rolling grids refine crests outside that patch. For a high start overlooking
+lower ridges, pass `ridgeFloor` alongside `summit` to lower the minimum edge
+elevation for refinement (default 2,260 m). This samples more edges during
+coarse grid updates within the same vertex budget. Fixed summit surveys reuse
+ground samples as the rings scroll. Create a fresh `skyline` for each survey.
+For streamed scenery use the tiles from `follow.update` in place of
+`staticScenery`.
+
+Pass the raw rider. `worldPose(r)` uses `course.world(x, s)` to convert a mapped
+run to east, north and world heading, preserving absolute height. Open mountain
+coordinates pass through unchanged. The game opens the view with
+`lookout.open({ weather, night })` on V or a tap and decides whether to pause
+the ride. Labels appear on sunny days. By default, the view centres the nearest
+summit within 850 m. Pass `{ preferAhead: true }` as the third argument to
+`panorama` to favour the riding direction and frame the ridge below a high start.
+The dialog handles panning, zoom, summit selection and closing with V or Escape.
+Labels keep their offsets from the summit dots as you pan, even when you pan
+away and come back. Labels that no longer fit temporarily hide. Zooming or
+resizing the view recalculates the layout.
+
+```js
+// After follow.update, with the camera aspect and terrain up to date
+if (lookout.isOpen()) {
+  lookout.pan(delta)
+  lookout.aim(scene.camera, tiles, scene.uniforms.cutoutMap?.value?.image)
+} else scene.camera.near = ridingNear
+scene.camera.updateProjectionMatrix()
+scene.render(t)
+if (lookout.isOpen()) lookout.label(scene.camera)
+```
+
+For sightlines alone, `visiblePeaks(terrain, east, north, eyeHeight, far)`
+checks terrain up to the smaller of `terrain.sight` and the optional camera
+range. `unobstructed(peaks, origin, tiles, treeCover(image))` checks nearby
+scenery from a Three.js world position. A target's optional `subjectRadius`
+allows for the visible front of an object that contains its anchor.
+
+Snow Sim supplies an existing `#lookout` dialog with photo controls and a third
+argument to `panorama` containing `{ capture, hasTargets, selfie, title, openAlbum }`.
+Use `open(settings, true)` to start in selfie mode. F from the panorama keeps
+the current framing. Use `isPhoto()` for the rider view and `capturing` to
+render a capture frame before `label(camera, guest, tiles, canvas, actor)`.
+The host handles the shutter, photo collection and album.
+
 ## Audio and builds
 
 `audio.js` exports `sound()`. Call `wake()` from a user gesture, then
@@ -305,5 +371,5 @@ export default { plugins: [snowEngine()] }
 ```
 
 Production builds include a `snow-engine` HTML meta tag with the first 16 hex
-digits of a SHA-256 digest of sorted runtime filenames and contents. Linked
+digits of a SHA-256 digest of sorted runtime JS and CSS filenames and contents. Linked
 and packaged installs with identical runtime sources produce the same ID.
